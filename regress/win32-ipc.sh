@@ -110,6 +110,8 @@ E=$(printf '한글값\n' | od -An -tx1 | tr -d ' \n')
 t kill-server </dev/null
 
 t -fNUL new -d -s ipc </dev/null || fail "new-session"
+LOG="$(cygpath -u "$LOCALAPPDATA")/tmux/$(t display -p '#{socket_path}' \
+    </dev/null | tr -d '\r').server.log"
 
 # 2. A connection that never authenticates (or sends rubbish) does not block
 # other clients: that would take five seconds more than without it. The port is
@@ -172,7 +174,17 @@ N=$(t list-sessions </dev/null | wc -l)
 [ "$N" -eq 1 ] && pass "no stray sessions" || fail "$N sessions"
 N=$(servers $LABEL)
 [ "$N" = "1" ] && pass "one server process" || fail "$N server processes"
+
+# The file for the standard error of a server goes with it if it is empty.
+[ -f "$LOG" ] || fail "no $LOG"
 t kill-server </dev/null
+n=0
+while [ -f "$LOG" ] && [ $n -lt 100 ]; do
+	sleep 0.1
+	n=$((n + 1))
+done
+[ -f "$LOG" ] && fail "$LOG is left behind" ||
+    pass "an empty server log is removed"
 
 # 4. Two clients starting the server at the same moment start only one.
 round=0

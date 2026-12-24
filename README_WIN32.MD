@@ -456,7 +456,7 @@ CI runs `ctest -L unit`, which selects all three.
 | `win32-history.sh` | Lines printed in a pane are neither lost nor repeated when it is resized, split, or resized in the alternate screen |
 | `win32-control-client.sh` (7 tests) | A control client with piped stdin runs or fails promptly, then the upstream control-client pane operations |
 | `win32-attach.sh` | Unique client names, suspend-client, lock-command, console restore on detach, `detach-client -P` (and sparing a parent off the console), the nested session guard, control mode from pipes (with CRLF) and from a console |
-| `win32-ipc.sh` | `-f`/`-v` and non-ASCII arguments reaching an auto-started server, silent or bad connections, many concurrent clients, concurrent server start, piped clients and attach, dying servers, `-D` servers staying, label checks, refusing foreign pipes, Node with piped stdio, the TTY queue limit, a busy server |
+| `win32-ipc.sh` | `-f`/`-v` and non-ASCII arguments reaching an auto-started server, silent or bad connections, many concurrent clients, concurrent server start, piped clients and attach, dying servers, `-D` servers staying, label checks, refusing foreign pipes, Node with piped stdio, the TTY queue limit, a busy server, removing empty logs |
 | `win32-files.sh` | `load-buffer`/`save-buffer`/`show-buffer`/`source-file` with files, `-` and pipes, `source -n`, non-ASCII paths, binary output (no CR), relative, `~`, MSYS style and `\\?\` paths (also for `-f`), `/dev/null`, wildcards, `source-file -q`, configuration files and prompt history in the home directory |
 | `win32-jobs.sh` | `run-shell`, `if-shell` with cmd.exe/Git Bash/PowerShell, `#()`, `pipe-pane`, `copy-pipe`, shell and argument vector quoting, `.cmd` shims, exit status mapping, `tmux -c`, UTF-8 job output, servers started by a job |
 | `win32-process.sh` | Last output and status of exiting panes, Ctrl-C, environment and working directory, handle inheritance, many sequential and concurrent children, idle CPU, process tree kills, `kill-session` time, servers started from a pane |
@@ -617,7 +617,8 @@ Each line has microsecond-precision timestamps (`epoch.usec`) for profiling:
 
 The standard error of a server started by a client goes to
 `%LOCALAPPDATA%\tmux\<server name>.server.log`; the client shows it if the
-server dies while starting.
+server dies while starting. If there is nothing in it, the server removes it
+when it exits.
 
 ## Runtime Requirements
 

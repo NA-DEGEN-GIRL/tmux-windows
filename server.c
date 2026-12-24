@@ -548,7 +548,13 @@ server_start(struct tmuxproc *client, uint64_t flags, struct event_base *base,
 	prompt_save_history();
 
 #ifdef _WIN32
-	/* Shut down the discovery pipe and accept thread. */
+	/*
+	 * Shut down the discovery pipe and accept thread. The next server for
+	 * this label can start as soon as the pipe is gone and will use the
+	 * same log file, so finish with that first.
+	 */
+	if (win32_server_autostart)
+		win32_server_close_log();
 	win32_ipc_cleanup();
 #endif
 

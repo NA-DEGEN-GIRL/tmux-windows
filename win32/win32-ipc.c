@@ -1609,3 +1609,26 @@ out:
 		return (NULL);
 	return (pi.hProcess);
 }
+
+/*
+ * Close the standard error of a server started by win32_launch_server, which
+ * is exiting, and remove the file if nothing has been written there. Otherwise
+ * every label ever used would leave an empty file behind.
+ */
+void
+win32_server_close_log(void)
+{
+	HANDLE		h, del;
+	LARGE_INTEGER	size;
+
+	h = (HANDLE)_get_osfhandle(STDERR_FILENO);
+	if (h == INVALID_HANDLE_VALUE || GetFileType(h) != FILE_TYPE_DISK)
+		return;
+	if (GetFileSizeEx(h, &size) && size.QuadPart == 0) {
+		del = ReOpenFile(h, DELETE, FILE_SHARE_READ|FILE_SHARE_WRITE|
+		    FILE_SHARE_DELETE, FILE_FLAG_DELETE_ON_CLOSE);
+		if (del != INVALID_HANDLE_VALUE)
+			CloseHandle(del);
+	}
+	_close(STDERR_FILENO);
+}
