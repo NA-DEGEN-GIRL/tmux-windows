@@ -34,8 +34,6 @@
 
 #include "tmux.h"
 
-static void	server_destroy_session_group(struct session *);
-
 void
 server_redraw_client(struct client *c)
 {
@@ -401,7 +399,7 @@ server_destroy_pane(struct window_pane *wp, int notify)
 		server_redraw_window(w);
 }
 
-static void
+void
 server_destroy_session_group(struct session *s)
 {
 	struct session_group	*sg;

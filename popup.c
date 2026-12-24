@@ -775,6 +775,7 @@ popup_display(int flags, enum box_lines lines, struct cmdq_item *item, u_int px,
 	u_int			 jx, jy;
 	struct options		*o;
 	struct style		 sytmp;
+	char			*cmd;
 
 	if (s != NULL)
 		o = s->curw->window->options;
@@ -857,6 +858,11 @@ popup_display(int flags, enum box_lines lines, struct cmdq_item *item, u_int px,
 	    popup_job_update_cb, popup_job_complete_cb, NULL, pd,
 	    JOB_NOWAIT|JOB_PTY|JOB_KEEPWRITE|JOB_DEFAULTSHELL, jx, jy);
 	if (pd->job == NULL) {
+		if (item != NULL) {
+			cmd = cmd_stringify_argv(argc, argv);
+			cmdq_error(item, "failed to run command: %s", cmd);
+			free(cmd);
+		}
 		popup_free(pd);
 		return (-1);
 	}

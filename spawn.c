@@ -99,7 +99,7 @@ spawn_window(struct spawn_context *sc, char **cause)
 	struct window		*w;
 	struct window_pane	*wp;
 	struct winlink		*wl;
-	int			 idx = sc->idx;
+	int			 idx = sc->idx, killed = 0;
 	u_int			 sx, sy, xpixel, ypixel;
 
 	spawn_log(__func__, sc);
@@ -155,6 +155,7 @@ spawn_window(struct spawn_context *sc, char **cause)
 			notify_session_window("window-unlinked", s, wl->window);
 			winlink_stack_remove(&s->lastw, wl);
 			winlink_remove(&s->windows, wl);
+			killed = 1;
 
 			if (s->curw == wl) {
 				s->curw = NULL;
@@ -190,8 +191,19 @@ spawn_window(struct spawn_context *sc, char **cause)
 	/* Spawn the pane. */
 	wp = spawn_pane(sc, cause);
 	if (wp == NULL) {
-		if (~sc->flags & SPAWN_RESPAWN)
-			winlink_remove(&s->windows, sc->wl);
+		if (~sc->flags & SPAWN_RESPAWN) {
+			/*
+			 * If this was to replace the current window, another
+			 * window must become current. If there are none left,
+			 * the session goes too, as when a last window closes.
+			 */
+			if (!killed)
+				winlink_remove(&s->windows, sc->wl);
+			else if (session_detach(s, sc->wl))
+				server_destroy_session_group(s);
+			else
+				server_redraw_session_group(s);
+		}
 		return (NULL);
 	}
 
@@ -297,6 +309,7 @@ spawn_pane(struct spawn_context *sc, char **cause)
 			else
 				closesocket((SOCKET)sc->wp0->fd);
 			sc->wp0->win32_pty = NULL;
+			sc->wp0->event = NULL;
 			sc->wp0->fd = -1;
 #else
 			close(sc->wp0->fd);
@@ -455,6 +468,22 @@ spawn_pane(struct spawn_context *sc, char **cause)
 				server_client_remove_pane(new_wp);
 				layout_close_pane(new_wp);
 				window_remove_pane(w, new_wp);
+			} else {
+				/*
+				 * Leave the pane dead, as if a shell had not
+				 * found the command (status 127), so it can be
+				 * respawned again. Forget the old process, or
+				 * the pane would close when that has exited.
+				 */
+				new_wp->pid = -1;
+				new_wp->status = 127 << 8;
+				new_wp->flags |= PANE_STATUSREADY;
+				new_wp->ictx = input_init(new_wp, NULL,
+				    &new_wp->palette, NULL);
+				new_wp->base.mode &= ~MODE_CURSOR;
+				window_pane_wait_finish(new_wp);
+				spawn_editor_finish(new_wp);
+				server_redraw_window(w);
 			}
 			environ_free(child);
 			return (NULL);

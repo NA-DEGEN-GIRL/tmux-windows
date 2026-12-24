@@ -2,9 +2,10 @@
 
 # Windows popups (PTY jobs on a pseudo console): display-popup -E closes
 # when its command exits, repeated popups do not leak console hosts,
-# Ctrl-C reaches the popup's command and popups are resized with the
-# client. A client of the inner server under test runs in a pane of an
-# outer server, whose capture-pane shows what the client drew.
+# Ctrl-C reaches the popup's command, popups are resized with the client and
+# a program that does not exist is only an error. A client of the inner
+# server under test runs in a pane of an outer server, whose capture-pane
+# shows what the client drew.
 # Must be run on Windows (Git Bash).
 
 CMD_EXE=$(cygpath -w "$(command -v cmd.exe)")
@@ -73,13 +74,15 @@ sleep 1
 BASE=$(conhosts)
 
 # 1. display-popup -E closes when the command exits, every time, and the
-# pseudo consoles go with the popups.
-$IN bind -n F9 display-popup -E "echo popup-hi& \"$PING_EXE\" -n 2 127.0.0.1 >NUL"
+# pseudo consoles go with the popups. The command waits until its output has
+# been seen, however long that takes.
+$IN bind -n F9 display-popup -E "echo popup-hi& \"$WTMUX\" -L$LABEL-in wait-for popup"
 i=0
 while [ $i -lt 8 ]; do
 	$OUTER send-keys -t o F9
 	R=$(wait_for "\$OUTER capture-pane -p -t o | grep -c popup-hi" 1 20)
 	[ "$R" = 1 ] || break
+	$IN wait-for -S popup
 	R=$(wait_for border 0 20)
 	[ "$R" = 0 ] || break
 	i=$((i + 1))
@@ -113,6 +116,19 @@ R=$(wait_for width W=58 30)
 	fail "popup resized with the client: $R"
 $OUTER send-keys -t o C-c
 wait_for border 0 20 >/dev/null
+
+# 4. A program that does not exist, which is found out when starting it: the
+# command fails and the server and client go on.
+R=$(timeout 30 $IN display-popup -E no-such-program-xyz a 2>&1 </dev/null)
+RC=$?
+case "$RC $R" in
+"1 failed to run command: no-such-program-xyz a"*)
+	pass "popup with a program that does not exist" ;;
+*)
+	fail "popup with a program that does not exist: exit $RC, $R" ;;
+esac
+R=$($IN list-clients 2>&1 | wc -l)
+[ "$R" = 1 ] || fail "$R inner clients at the end"
 
 $IN has -t s || fail "inner server is not running at the end"
 
