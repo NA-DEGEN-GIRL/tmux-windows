@@ -107,6 +107,16 @@ struct winlink;
 #define TMUX_LOCK_CMD "lock -np"
 #endif
 
+/* Is this an absolute path? */
+#ifndef PATH_IS_ABSOLUTE
+#define PATH_IS_ABSOLUTE(path) (*(path) == '/')
+#endif
+
+/* Find the last separator in a path. */
+#ifndef PATH_LAST_SLASH
+#define PATH_LAST_SLASH(path) strrchr(path, '/')
+#endif
+
 /* Forbidden characters in names. */
 #define WINDOW_NAME_FORBID ":."
 #define WINDOW_NAME_FORBID_EXT ":.#"

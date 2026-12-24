@@ -302,6 +302,7 @@ set(TMUX_COMPAT_SOURCES
 set(TMUX_WIN32_SOURCES
     win32/win32-compat.c
     win32/win32-ipc.c
+    win32/win32-path.c
     win32/win32-process.c
     win32/win32-pty.c
     win32/win32-signal.c

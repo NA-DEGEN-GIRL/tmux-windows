@@ -35,12 +35,22 @@ static u_int	  prompt_hsize[PROMPT_NTYPES];
 static char *
 prompt_find_history_file(void)
 {
-	const char	*home, *history_file;
+	const char	*history_file;
 	char		*path;
+#ifndef _WIN32
+	const char	*home;
+#endif
 
 	history_file = options_get_string(global_options, "history-file");
 	if (*history_file == '\0')
 		return (NULL);
+#ifdef _WIN32
+	path = win32_path_expand(history_file);
+	if (PATH_IS_ABSOLUTE(path))
+		return (path);
+	free(path);
+	return (NULL);
+#else
 	if (*history_file == '/')
 		return (xstrdup(history_file));
 
@@ -50,6 +60,7 @@ prompt_find_history_file(void)
 		return (NULL);
 	xasprintf(&path, "%s%s", home, history_file + 1);
 	return (path);
+#endif
 }
 
 /* Add loaded history item to the appropriate list. */

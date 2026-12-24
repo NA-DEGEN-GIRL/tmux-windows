@@ -209,8 +209,13 @@ expand_paths(const char *s, char ***paths, u_int *n, int no_realpath)
 			free(expanded);
 		}
 		for (i = 0; i < *n; i++) {
+#ifdef _WIN32
+			if (win32_path_equal(path, (*paths)[i]))
+				break;
+#else
 			if (strcmp(path, (*paths)[i]) == 0)
 				break;
+#endif
 		}
 		if (i != *n) {
 			log_debug("%s: duplicate path: %s", __func__, path);
@@ -386,14 +391,7 @@ shell_argv0(const char *shell, int is_login)
 	const char	*slash, *name;
 	char		*argv0;
 
-	slash = strrchr(shell, '/');
-#ifdef _WIN32
-	{
-		const char *bslash = strrchr(shell, '\\');
-		if (bslash != NULL && (slash == NULL || bslash > slash))
-			slash = bslash;
-	}
-#endif
+	slash = PATH_LAST_SLASH(shell);
 	if (slash != NULL && slash[1] != '\0')
 		name = slash + 1;
 	else

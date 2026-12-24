@@ -34,21 +34,6 @@
 
 #include "tmux.h"
 
-static int
-spawn_cwd_is_absolute(const char *cwd)
-{
-#ifdef _WIN32
-	if (cwd[0] == '/' || cwd[0] == '\\')
-		return (1);
-	if (((cwd[0] >= 'A' && cwd[0] <= 'Z') ||
-	    (cwd[0] >= 'a' && cwd[0] <= 'z')) && cwd[1] == ':')
-		return (1);
-	return (0);
-#else
-	return (cwd[0] == '/');
-#endif
-}
-
 /*
  * Set up the environment and create a new window and pane or a new pane.
  *
@@ -275,7 +260,7 @@ spawn_pane(struct spawn_context *sc, char **cause)
 			cwd = format_single(item, sc->cwd, c, ts, NULL, NULL);
 		else
 			cwd = xstrdup(sc->cwd);
-		if (!spawn_cwd_is_absolute(cwd)) {
+		if (!PATH_IS_ABSOLUTE(cwd)) {
 			xasprintf(&new_cwd, "%s%s%s",
 			    server_client_get_cwd(c, ts),
 			    *cwd != '\0' ? "/" : "", cwd);

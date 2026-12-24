@@ -512,7 +512,8 @@ static inline ssize_t writev(int fd, const struct iovec *iov, int iovcnt) {
  * Default tmux paths for Windows.
  */
 #undef TMUX_CONF
-#define TMUX_CONF "~/.tmux.conf"
+#define TMUX_CONF "~/.tmux.conf:$XDG_CONFIG_HOME/tmux/tmux.conf:" \
+	"~/.config/tmux/tmux.conf"
 
 #undef TMUX_SOCK
 #define TMUX_SOCK "$LOCALAPPDATA/tmux"
@@ -1159,12 +1160,21 @@ struct win32_spawn {
 int	 win32_spawn_prepare(struct win32_spawn *, char **);
 void	 win32_spawn_free(struct win32_spawn *);
 wchar_t	*win32_environ_block(struct environ *);
-char	*win32_path_from_posix(const char *);
 wchar_t	*win32_to_wide(const char *);
 char	*win32_from_wide(const wchar_t *);
 char	*win32_error_string(DWORD);
 int	 win32_exit_status(DWORD);
 HANDLE	 win32_job_create(void);
+
+/* win32-path.c */
+#define PATH_IS_ABSOLUTE(path) win32_path_is_absolute(path)
+#define PATH_LAST_SLASH(path) win32_path_last_slash(path)
+int	 win32_path_is_absolute(const char *);
+const char *win32_path_last_slash(const char *);
+int	 win32_path_equal(const char *, const char *);
+char	*win32_path_from_posix(const char *);
+char	*win32_path_expand(const char *);
+u_int	 win32_glob(const char *, const char *, char ***);
 
 /* Exit code of a child terminated by tmux with a signal. */
 #define WIN32_SIGNAL_EXIT_CODE(sig) (0xE0540000UL | (DWORD)(sig))

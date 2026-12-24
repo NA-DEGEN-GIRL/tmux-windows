@@ -115,6 +115,14 @@ cmd_source_file_done(struct client *c, const char *path, int error,
 	if (!closed)
 		return;
 
+#ifdef _WIN32
+	/*
+	 * Elsewhere glob(3) has already dealt with files that do not exist but
+	 * on Windows only wildcards are looked up beforehand.
+	 */
+	if (error == ENOENT && (cdata->flags & CMD_PARSE_QUIET))
+		error = 0;
+#endif
 	if (error != 0)
 		cmdq_error(item, "%s: %s", strerror(error), path);
 	else if (bsize != 0) {
@@ -143,6 +151,7 @@ cmd_source_file_add(struct cmd_source_file_data *cdata, const char *path)
 	cdata->files[cdata->nfiles++] = xstrdup(path);
 }
 
+#ifndef _WIN32
 static char *
 cmd_source_file_quote_for_glob(const char *path)
 {
@@ -157,6 +166,7 @@ cmd_source_file_quote_for_glob(const char *path)
 	*q = '\0';
 	return (quoted);
 }
+#endif
 
 static enum cmd_retval
 cmd_source_file_exec(struct cmd *self, struct cmdq_item *item)
@@ -165,16 +175,19 @@ cmd_source_file_exec(struct cmd *self, struct cmdq_item *item)
 	struct cmd_source_file_data	*cdata;
 	struct client			*c = cmdq_get_client(item);
 	enum cmd_retval			 retval = CMD_RETURN_NORMAL;
-	char				*pattern, *cwd, *expanded = NULL;
+	char				*expanded = NULL;
 	const char			*path;
-#ifndef _WIN32
+#ifdef _WIN32
+	char				**files;
+	u_int				 nfiles;
+#else
+	char				*pattern, *cwd;
 	const char			*error;
 	glob_t				 g;
 	int				 result;
-	u_int				 j;
 #endif
 	int				 parse_flags;
-	u_int				 i;
+	u_int				 i, j;
 
 	if (c == NULL) {
 		if (cmd_source_file_depth >= CMD_SOURCE_FILE_DEPTH_LIMIT) {
@@ -205,7 +218,9 @@ cmd_source_file_exec(struct cmd *self, struct cmdq_item *item)
 			cdata->flags |= CMD_PARSE_VERBOSE;
 	}
 
+#ifndef _WIN32
 	cwd = cmd_source_file_quote_for_glob(server_client_get_cwd(c, NULL));
+#endif
 
 	for (i = 0; i < args_count(args); i++) {
 		path = args_string(args, i);
@@ -219,29 +234,25 @@ cmd_source_file_exec(struct cmd *self, struct cmdq_item *item)
 			continue;
 		}
 
-		if (*path == '/'
 #ifdef _WIN32
-		    || (*path != '\0' && (path[1] == ':' ||
-		        (path[1] == '\\' && path[2] == ':')))
-#endif
-		    )
+		nfiles = win32_glob(server_client_get_cwd(c, NULL), path,
+		    &files);
+		if (nfiles == 0 && (~cdata->flags & CMD_PARSE_QUIET)) {
+			cmdq_error(item, "%s: %s", strerror(ENOENT), path);
+			retval = CMD_RETURN_ERROR;
+		}
+		for (j = 0; j < nfiles; j++) {
+			cmd_source_file_add(cdata, files[j]);
+			free(files[j]);
+		}
+		free(files);
+#else
+		if (*path == '/')
 			pattern = xstrdup(path);
 		else
 			xasprintf(&pattern, "%s/%s", cwd, path);
-#ifdef _WIN32
-		/* Strip MSYS2 backslash-escape: C\:/foo -> C:/foo */
-		if (pattern[0] != '\0' && pattern[1] == '\\' &&
-		    pattern[2] == ':')
-			memmove(pattern + 1, pattern + 2,
-			    strlen(pattern + 2) + 1);
-#endif
 		log_debug("%s: %s", __func__, pattern);
 
-#ifdef _WIN32
-		/* No glob on Windows; treat each path literally. */
-		cmd_source_file_add(cdata, pattern);
-		free(pattern);
-#else
 		if ((result = glob(pattern, 0, NULL, &g)) != 0) {
 			if (result != GLOB_NOMATCH ||
 			    (~cdata->flags & CMD_PARSE_QUIET)) {
@@ -276,6 +287,8 @@ cmd_source_file_exec(struct cmd *self, struct cmdq_item *item)
 	} else
 		cmd_source_file_complete(c, cdata);
 
+#ifndef _WIN32
 	free(cwd);
+#endif
 	return (retval);
 }

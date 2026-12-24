@@ -214,9 +214,14 @@ file_start_reader(int fd)
 static char *
 file_get_path(struct client *c, const char *file)
 {
-	const char	*home;
 	char		*path, *full_path;
+#ifndef _WIN32
+	const char	*home;
+#endif
 
+#ifdef _WIN32
+	path = win32_path_expand(file);
+#else
 	if (strncmp(file, "~/", 2) != 0)
 		path = xstrdup(file);
 	else {
@@ -225,18 +230,9 @@ file_get_path(struct client *c, const char *file)
 			home = "";
 		xasprintf(&path, "%s%s", home, file + 1);
 	}
-	if (*path == '/')
-		return (path);
-#ifdef _WIN32
-	/* Detect Windows drive letter paths, including MSYS2-escaped C\: */
-	if (*path != '\0' && (path[1] == ':' ||
-	    (path[1] == '\\' && path[2] == ':'))) {
-		/* Strip MSYS2 backslash-escape: C\:/foo -> C:/foo */
-		if (path[1] == '\\' && path[2] == ':')
-			memmove(path + 1, path + 2, strlen(path + 2) + 1);
-		return (path);
-	}
 #endif
+	if (PATH_IS_ABSOLUTE(path))
+		return (path);
 	xasprintf(&full_path, "%s/%s", server_client_get_cwd(c, NULL), path);
 	free(path);
 	return (full_path);

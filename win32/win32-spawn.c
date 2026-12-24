@@ -13,7 +13,6 @@
 
 #include <sys/types.h>
 
-#include <ctype.h>
 #include <stdlib.h>
 #include <string.h>
 #include <wchar.h>
@@ -218,44 +217,6 @@ win32_job_create(void)
 		return (NULL);
 	}
 	return (job);
-}
-
-/*
- * Convert an MSYS or Cygwin style path (/c/Users/x, /cygdrive/c/x) or one
- * with forward slashes to a Windows path.
- */
-char *
-win32_path_from_posix(const char *path)
-{
-	char		*out, *cp;
-	const char	*rest = NULL;
-	char		 drive = '\0';
-
-	if (strncmp(path, "/cygdrive/", 10) == 0 &&
-	    isalpha((u_char)path[10]) &&
-	    (path[11] == '/' || path[11] == '\0')) {
-		drive = path[10];
-		rest = path + 11;
-	} else if (path[0] == '/' && isalpha((u_char)path[1]) &&
-	    (path[2] == '/' || path[2] == '\0')) {
-		drive = path[1];
-		rest = path + 2;
-	}
-	if (drive != '\0') {
-		xasprintf(&out, "%c:%s", toupper((u_char)drive),
-		    *rest == '\0' ? "\\" : rest);
-	} else if (isalpha((u_char)path[0]) && path[1] == '\\' &&
-	    path[2] == ':') {
-		/* MSYS argument conversion can leave an escaped colon. */
-		xasprintf(&out, "%c:%s", path[0], path + 3);
-	} else
-		out = xstrdup(path);
-
-	for (cp = out; *cp != '\0'; cp++) {
-		if (*cp == '/')
-			*cp = '\\';
-	}
-	return (out);
 }
 
 /* Is this an existing directory? */
