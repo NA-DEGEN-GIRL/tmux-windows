@@ -231,7 +231,7 @@ home() {
 		USERPROFILE=$WDIR
 		XDG_CONFIG_HOME=$(cygpath -m "$DIR")/.config
 		export HOME USERPROFILE XDG_CONFIG_HOME
-		timeout 20 $TMUX2 "$@" </dev/null
+		timeout 60 $TMUX2 "$@" </dev/null
 	)
 }
 mkdir -p $DIR/.config/tmux

@@ -49,9 +49,10 @@ fail() {
 	FAIL=1
 }
 
-# wait_for SECONDS COMMAND...: poll until COMMAND succeeds.
+# wait_for SECONDS COMMAND...: poll until COMMAND succeeds. On a busy machine
+# some programs need much longer to start, so allow four times as long.
 wait_for() {
-	_end=$(($(date +%s) + $1))
+	_end=$(($(date +%s) + $1 * 4))
 	shift
 	while ! "$@"; do
 		[ "$(date +%s)" -ge "$_end" ] && return 1
@@ -95,8 +96,10 @@ fi
 SNAME='세션😀'
 WNAME='창 이름'
 if $TMUX new -d -s "$SNAME" -n "$WNAME" -x 80 -y 24 </dev/null; then
+	# In a UTF-8 locale MSYS2 grep -F does not find characters outside
+	# the BMP.
 	GOT=$($TMUX ls -F '#{session_name}|#{window_name}' |
-	    tr -d '\r' | grep -F "$SNAME|")
+	    tr -d '\r' | LC_ALL=C grep -F "$SNAME|")
 	if [ "$GOT" = "$SNAME|$WNAME" ] && $TMUX has -t "=$SNAME" 2>/dev/null
 	then
 		echo "PASS 2: session and window names"

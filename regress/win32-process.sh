@@ -297,11 +297,16 @@ while [ $i -lt 20 ]; do
 	i=$((i + 1))
 done
 sleep 1
+# On a busy machine any command takes long, so see how long.
 A=$(now_ms)
-$TMUX kill-session -t twenty
+$TMUX has-session -t twenty
 B=$(now_ms)
-[ $((B - A)) -lt 2000 ] && pass "kill-session of 20 panes ($((B - A)) ms)" ||
-	fail "kill-session of 20 panes took $((B - A)) ms"
+$TMUX kill-session -t twenty
+C=$(now_ms)
+R="$((C - B)) ms, has-session $((B - A)) ms"
+[ $((C - B)) -lt $((2000 + 3 * (B - A))) ] &&
+	pass "kill-session of 20 panes ($R)" ||
+	fail "kill-session of 20 panes took too long: $R"
 
 # 12. A server started from inside a pane is not killed with the pane.
 $TMUX new-window -d -n inner \

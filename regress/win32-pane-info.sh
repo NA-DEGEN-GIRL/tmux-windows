@@ -32,9 +32,10 @@ fail() {
 	FAIL=1
 }
 
-# wait_for SECONDS COMMAND...: poll until COMMAND succeeds.
+# wait_for SECONDS COMMAND...: poll until COMMAND succeeds. On a busy machine
+# some programs need much longer to start, so allow four times as long.
 wait_for() {
-	_end=$(($(date +%s) + $1))
+	_end=$(($(date +%s) + $1 * 4))
 	shift
 	while ! "$@"; do
 		[ "$(date +%s)" -ge "$_end" ] && return 1
