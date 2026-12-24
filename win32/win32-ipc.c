@@ -1082,7 +1082,8 @@ ipc_send_all(SOCKET s, const char *buf, size_t len)
 
 /*
  * Read the server's proof line from a blocking socket with a deadline.
- * Returns 0, -1 on error or end of file, or -2 if the deadline passed.
+ * Returns 0 (a line that is too long is cut), -1 on error or end of file, or
+ * -2 if the deadline passed.
  */
 static int
 ipc_recv_line(SOCKET s, char *buf, size_t size, ULONGLONG deadline)
@@ -1114,7 +1115,8 @@ ipc_recv_line(SOCKET s, char *buf, size_t size, ULONGLONG deadline)
 		}
 		buf[len++] = ch;
 	}
-	return (-1);
+	buf[len] = '\0';
+	return (0);
 }
 
 /*
@@ -1252,8 +1254,12 @@ win32_ipc_connect(const char *label, const char *tty_token, int *status,
 			xasprintf(cause, "server %s is not responding", label);
 			goto fail;
 		}
-		if (got != 0 || !ipc_valid_token(reply) ||
-		    !ipc_token_equal(reply, proof)) {
+		if (got == -1) {
+			xasprintf(cause, "server %s closed the connection",
+			    label);
+			goto fail;
+		}
+		if (!ipc_valid_token(reply) || !ipc_token_equal(reply, proof)) {
 			xasprintf(cause, "server %s failed to authenticate; "
 			    "refusing to connect", label);
 			goto fail;

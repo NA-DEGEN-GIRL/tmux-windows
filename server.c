@@ -179,7 +179,7 @@ server_free_pending_auth(struct pending_auth *pa, int close_fd)
 
 /* Data (or the deadline) for a connection waiting to authenticate. */
 static void
-server_auth_callback(int fd, short events, void *data)
+server_auth_callback(int fd, __unused short events, void *data)
 {
 	struct pending_auth	*pa = data;
 	char			 token[65];
@@ -187,18 +187,20 @@ server_auth_callback(int fd, short events, void *data)
 	uint64_t		 now;
 	struct timeval		 tv;
 
-	if (events & EV_READ) {
-		switch (win32_ipc_read_auth(fd, &pa->auth, token, sizeof token,
-		    &is_tty)) {
-		case 0:
-			server_free_pending_auth(pa, 0);
-			server_accept_authenticated(fd, is_tty, token);
-			return;
-		case -1:
-			log_debug("connection %d failed authentication", fd);
-			server_free_pending_auth(pa, 1);
-			return;
-		}
+	/*
+	 * Always try to read. If the server was busy until after the deadline,
+	 * libevent reports only the timeout even when there is data as well.
+	 */
+	switch (win32_ipc_read_auth(fd, &pa->auth, token, sizeof token,
+	    &is_tty)) {
+	case 0:
+		server_free_pending_auth(pa, 0);
+		server_accept_authenticated(fd, is_tty, token);
+		return;
+	case -1:
+		log_debug("connection %d failed authentication", fd);
+		server_free_pending_auth(pa, 1);
+		return;
 	}
 
 	now = get_timer();
