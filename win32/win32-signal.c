@@ -86,9 +86,10 @@ win32_signal_init(void)
 	}
 
 	/*
-	 * The server is started with CREATE_NEW_PROCESS_GROUP, which makes it
-	 * ignore Ctrl-C, and every process it starts would inherit that, so
-	 * Ctrl-C in a pane would not interrupt anything. Turn it back on.
+	 * Whether Ctrl-C is ignored is inherited, and it is if this was started
+	 * in a new process group. Every process started here would ignore it as
+	 * well, so Ctrl-C in a pane would not interrupt anything. Turn it back
+	 * on.
 	 */
 	SetConsoleCtrlHandler(NULL, FALSE);
 	SetConsoleCtrlHandler(ctrl_handler, TRUE);

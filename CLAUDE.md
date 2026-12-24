@@ -31,11 +31,16 @@ taskkill //F //IM tmux.exe 2>/dev/null; sleep 2
 ```
 
 ### MSYS2 path conversion
-MSYS2 converts Unix-style paths passed to native Windows executables. This affects:
-- Relative paths like `regress/conf/foo.conf` may become `C\:/src/tmux/regress/conf/foo.conf`
-- The escaped colon (`C\:`) has a literal backslash before the colon
-- Code checking `path[1] == ':'` for Windows drive letters must also check `path[1] == '\' && path[2] == ':'`
+MSYS2 converts arguments that look like absolute Unix paths when it runs a native Windows program:
+- `/c/foo` becomes `C:/foo` and `/tmp/foo` a path below the Git directory; relative paths are left alone
+- Formats with slashes in them are changed too
 - Set `MSYS_NO_PATHCONV=1` for arguments that must reach tmux unchanged (such as `/bin/bash` or `#{s/#:/...}`)
+
+### Paths in tmux code
+Do not test for a leading `/` or look for the last `/` in code that is built
+on Windows: use `PATH_IS_ABSOLUTE()` and `PATH_LAST_SLASH()` (`tmux.h`), and
+`win32_path_expand()` for a path a user gave (`~`, `/c/...`). They are in
+`win32/win32-path.c`.
 
 ### Test temp variables
 Never use `TMP` as a shell variable name in test scripts — it shadows Windows `%TMP%` and causes `GetTempFileName()` ACCESS_DENIED errors in child processes. Use `OUT` instead.
@@ -77,7 +82,8 @@ CI runs `ctest -L unit` and `regress/win32-run-all.sh` against the Debug
 and the Release build. `win32-run-all.sh` runs every `regress/win32-*.sh`
 script (new ones automatically), each with its own server label and a
 timeout (`TMUX_TEST_TIMEOUT`, default 600 s); exit 77 means skipped:
-- `win32-basic.sh` — core session/window/pane operations (8 tests)
+- `win32-basic.sh` — core session/window/pane operations, `SHELL` and `EDITOR` (9 tests)
+- `win32-crash.sh` — commands that used to crash the server, such as starting a program that does not exist
 - `win32-claude-swarm.sh` — multi-pane agent team usage and an agent driver sequence (11 tests)
 - `win32-format-strings.sh` — `#{...}` format engine (125 assertions)
 - `win32-conf-syntax.sh` — config file parsing (21 files, LF, CRLF and BOM)
@@ -87,10 +93,10 @@ timeout (`TMUX_TEST_TIMEOUT`, default 600 s); exit 77 means skipped:
 - `win32-control-client.sh` — control mode and complex pane operations (7 tests)
 - `win32-attach.sh` — attached clients: names, suspend, lock, detach -P, nesting, control mode
 - `win32-ipc.sh` — client/server IPC: autostart args, auth, concurrency, label checks, foreign pipes
-- `win32-files.sh` — client file I/O (`load-buffer`, `save-buffer`, `source-file`, `source -n`, `-`)
+- `win32-files.sh` — client file I/O (`load-buffer`, `save-buffer`, `source-file`, `source -n`, `-`), forms of path, wildcards, home directory
 - `win32-jobs.sh` — run-shell/if-shell/#()/pipe-pane/copy-pipe, shell quoting, exit status, UTF-8 output
 - `win32-process.sh` — pane processes: last output, Ctrl-C, environment, cwd, process tree kills
-- `win32-popup.sh` — display-popup close, Ctrl-C and resize
+- `win32-popup.sh` — display-popup close, Ctrl-C, resize and a missing program
 - `win32-text.sh` — strftime, regex, fnmatch, widths, terminal features, OSC 52, buffer editor
 - `win32-unicode.sh` — Korean/UTF-8 arguments, names, paths and input (8 tests)
 - `win32-pane-info.sh` — pane_current_command/path and automatic-rename

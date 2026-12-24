@@ -54,14 +54,21 @@ Most items below have a regression test (see Regression Tests).
   (`new-window -- prog arg...`) are run directly with each argument quoted,
   found through the session `PATH` and `PATHEXT`; `.cmd`/`.bat` files (such
   as npm shims) are run through cmd.exe with hardened quoting.
+- **Missing programs**: Windows finds out that a program does not exist when
+  it is started, not in a new process as Unix does, so `split-window`,
+  `new-window`, `display-popup` and the like fail with an error and leave
+  nothing behind. A pane or window given one by `respawn-pane -k` or
+  `respawn-window -k` stays, dead (`#{pane_dead_status}` is 127), and can be
+  respawned again.
 - **Environment**: jobs get the session environment; hidden variables are
   left out. Variable names compare case-insensitively (`Path` and `PATH`
   are one variable, so children never get both).
 - **Working directories**: a missing directory falls back to home, MSYS
   style paths (`/c/Users/...`) are accepted and a directory longer than
   `MAX_PATH` is used through its 8.3 short name when it has one.
-- **Ctrl-C** reaches programs started directly in panes and popups (the
-  server turns Ctrl-C handling back on after `CREATE_NEW_PROCESS_GROUP`).
+- **Ctrl-C** reaches programs started directly in panes and popups. (A
+  program inherits whether Ctrl-C is ignored from the one that started it, so
+  the server turns it back on for itself.)
 - **Killing panes**: every pane and job runs in a job object, so
   `kill-pane`, `kill-window`, `kill-session` and `respawn-pane -k` take
   down the whole process tree, like a signal to a process group on Unix.
@@ -108,6 +115,9 @@ Most items below have a regression test (see Regression Tests).
 - Configuration files may use LF or CRLF line endings and may start with a
   UTF-8 byte order mark (as Windows PowerShell's `-Encoding utf8` writes);
   this applies to `-f`, the default configuration and `source-file`.
+- The default configuration files are `~/.tmux.conf`,
+  `$XDG_CONFIG_HOME/tmux/tmux.conf` and `~/.config/tmux/tmux.conf`, as on
+  Unix but without a system-wide one. Each that exists is read, once.
 
 ### Client commands from a shell
 
@@ -117,6 +127,17 @@ Most items below have a regression test (see Regression Tests).
   (stdin, including large pipes), `save-buffer FILE` (`-a` appends) and
   `save-buffer -`, `show-buffer`. Files, pipes and consoles are read by a
   thread feeding a socket pair and written synchronously; paths are UTF-8.
+- **Paths** given to these commands and to `history-file` may use either
+  separator, start with `~/` or `~\` (cmd.exe and PowerShell do not expand
+  it), be UNC or `\\?\` paths, or name a drive as MSYS and Cygwin programs do
+  (`/c/...`, `/cygdrive/c/...`). Relative ones are taken from the client's
+  directory.
+- **Wildcards**: `source-file` expands `*`, `?` and `[...]` in any part of the
+  path, ignoring case; names starting with a dot are matched only by a
+  pattern that does too, and the files are read in order of name. A backslash
+  is a separator so cannot escape a wildcard, but a file which has exactly
+  the name given is used first (`conf[1].conf`). A file that does not exist
+  is an error unless `-q` is given.
 - **Binary output**: tmux's stdout and stderr are in binary mode, so output
   has LF line endings, as on Unix, whether it goes to a console, a pipe or a
   file (no `\r\n`).
@@ -264,9 +285,10 @@ cross-platform differences are handled automatically:
 | `-L name` | Socket in `/tmp/tmux-$UID/` | Named pipe `\\.\pipe\tmux-<user>-<name>`; names are limited to `[A-Za-z0-9._-]` |
 | `-S /path/to/sock` | Unix domain socket file | Basename used as the label (warning emitted) and checked like `-L` |
 | `default-shell` | Must start with `/` | A Windows path to an existing program; Unix paths (starting with `/`) are rejected |
-| `$SHELL` | Required to start with `/` | Used as is when set (Git Bash passes a Windows path); otherwise `$COMSPEC`, then `cmd.exe` |
+| `$SHELL` | Required to start with `/` | Used if it is a Windows path to an existing program (Git Bash passes one); otherwise `$COMSPEC`, then `cmd.exe` |
 | `$TMUX_TMPDIR` | Controls socket directory | Not used (no socket files) |
 | `~/.tmux.conf` | `~` = `$HOME` or pw_dir | `~` = `$USERPROFILE` or `$HOME` or `C:\` |
+| `source-file` wildcards | `glob(3)`, `\` escapes | Ignore case; `\` is a separator (see Client commands from a shell) |
 | `-u` (UTF-8) | Opt-in | Auto-enabled on Windows |
 | Output line endings | LF | LF (stdout and stderr are binary) |
 | `$TERM` unset | No terminal type | `xterm-256color` |
@@ -280,6 +302,7 @@ cross-platform differences are handled automatically:
 | `win32-ipc.c` | Named pipe discovery with server identity checks, nonce and proof authentication, TCP data path, tty channel, server launch |
 | `win32-process.c` | Child registry (thread pool waits, job objects), `kill()`/`waitpid()`, jobs with pipes bridged to sockets |
 | `win32-spawn.c` | Command lines for cmd.exe, MSYS2/Cygwin and native programs, program lookup through `PATH`/`PATHEXT`, environment blocks, working directories, exit status mapping |
+| `win32-path.c` | File paths: what is absolute, MSYS and Cygwin drives, `~`, wildcards |
 | `win32-pty.c` | ConPTY wrapper: pseudo-console creation, process spawn, bridge threads, resize, close |
 | `win32-signal.c` | Signal emulation via console events, resize polling, self-pipe delivery |
 | `win32-tty.c` | Console mode management: raw VT mode, size queries, UTF-8 code pages and their restoration |
@@ -347,9 +370,10 @@ $ExecutionContext.InvokeCommand.LocationChangedAction = {
 | `client.c` | Server autostart with `-f`/`-v` and failure reporting; tty channel for consoles and control mode; console input thread; client-driven resize; lock, suspend and `detach -P`; console restore |
 | `server.c` | `win32_ipc_create_server()`; asynchronous authentication with a deadline and a bound on pending connections; bounded pending TTY queue; `exit-empty` for auto-started servers |
 | `server-client.c` | tty channel matching; `MSG_RESIZE`; nested client check by pane ancestry; "not a terminal" for clients without a console |
-| `spawn.c` | Panes through `win32_spawn` and ConPTY; one argument is a shell command, more are run directly |
+| `spawn.c` | Panes through `win32_spawn` and ConPTY; one argument is a shell command, more are run directly; undoing what was done if the program does not start |
 | `job.c` | Jobs through `win32_process_spawn()` (pipes bridged to sockets) and ConPTY for PTY jobs (popups) |
 | `file.c` | Client file I/O through reader threads and synchronous writes; UTF-8 paths; binary mode |
+| `cmd-source-file.c` | Wildcards through `win32_glob()` |
 | `proc.c` | Signal pipe integration; `closesocket` |
 | `names.c`, `osdep-windows.c` | Foreground process and working directory from the pseudoconsole; shared `automatic-rename` timer; Windows command lines in `parse_window_name` |
 | `compat/imsg-buffer.c` | Gathered `WSASend` that drains only what was sent; `WSAGetLastError()` for Winsock errors |
@@ -417,7 +441,8 @@ CI runs `ctest -L unit`, which selects all three.
 
 | Script | Covers |
 |--------|--------|
-| `win32-basic.sh` (8 tests) | Session lifecycle, `send-keys`/`capture-pane`, split and pane exit cleanup, detached session size, `-f /dev/null` → `NUL`, `-S` with a Unix-style path, the `default-shell` guard (also from a configuration file) |
+| `win32-basic.sh` (9 tests) | Session lifecycle, `send-keys`/`capture-pane`, split and pane exit cleanup, detached session size, `-f /dev/null` → `NUL`, `-S` with a Unix-style path, the `default-shell` guard (also from a configuration file), `$SHELL` and `$EDITOR` |
+| `win32-crash.sh` | Commands that used to crash the server: a program that does not exist in every command that starts one, `detach-on-destroy`, `{active}` without a session, resizing a zoomed pane, the largest window index, a tree mode that kills its own session |
 | `win32-claude-swarm.sh` (11 tests) | Claude Code agent team command sequences over 3 cycles, multiple sessions, rapid create/destroy, and an agent driver sequence (`new-session -c`, `load-buffer`, `paste-buffer -p`, `capture-pane -J -S`, `delete-buffer`) |
 | `win32-format-strings.sh` (125 assertions) | Port of upstream `format-strings.sh`, including `#{s/...}` and `#()` |
 | `win32-conf-syntax.sh` (21 files) | Port of upstream `conf-syntax.sh`: each `regress/conf/*.conf` with LF, CRLF and a UTF-8 BOM |
@@ -427,10 +452,10 @@ CI runs `ctest -L unit`, which selects all three.
 | `win32-control-client.sh` (7 tests) | A control client with piped stdin runs or fails promptly, then the upstream control-client pane operations |
 | `win32-attach.sh` | Unique client names, suspend-client, lock-command, console restore on detach, `detach-client -P` (and sparing a parent off the console), the nested session guard, control mode from pipes (with CRLF) and from a console |
 | `win32-ipc.sh` | `-f`/`-v` and non-ASCII arguments reaching an auto-started server, silent or bad connections, many concurrent clients, concurrent server start, piped clients and attach, dying servers, `-D` servers staying, label checks, refusing foreign pipes, Node with piped stdio, the TTY queue limit, a busy server |
-| `win32-files.sh` | `load-buffer`/`save-buffer`/`show-buffer`/`source-file` with files, `-` and pipes, `source -n`, non-ASCII paths, binary output (no CR) |
-| `win32-jobs.sh` | `run-shell`, `if-shell` with cmd.exe/Git Bash/PowerShell, `#()`, `pipe-pane`, `copy-pipe`, shell and argument vector quoting, `.cmd` shims, exit status mapping, `tmux -c`, UTF-8 job output |
+| `win32-files.sh` | `load-buffer`/`save-buffer`/`show-buffer`/`source-file` with files, `-` and pipes, `source -n`, non-ASCII paths, binary output (no CR), relative, `~`, MSYS style and `\\?\` paths, wildcards, `source-file -q`, configuration files and prompt history in the home directory |
+| `win32-jobs.sh` | `run-shell`, `if-shell` with cmd.exe/Git Bash/PowerShell, `#()`, `pipe-pane`, `copy-pipe`, shell and argument vector quoting, `.cmd` shims, exit status mapping, `tmux -c`, UTF-8 job output, servers started by a job |
 | `win32-process.sh` | Last output and status of exiting panes, Ctrl-C, environment and working directory, handle inheritance, many sequential and concurrent children, idle CPU, process tree kills, `kill-session` time, servers started from a pane |
-| `win32-popup.sh` | `display-popup -E` closing, no leaked console hosts, Ctrl-C and resize in popups |
+| `win32-popup.sh` | `display-popup -E` closing, no leaked console hosts, Ctrl-C and resize in popups, a popup with a program that does not exist |
 | `win32-text.sh` | strftime, regex, fnmatch, widths, copy mode search, non-ASCII `send-keys`, and through a nested client: terminal features, mouse, cursor style and colour, OSC 52, the buffer editor |
 | `win32-unicode.sh` (8 tests) | Korean option values, names, `send-keys -l` (also outside the BMP), `-e`, `-c`, a non-ANSI install directory, and (with `mt.exe`) a copy of `tmux.exe` without the UTF-8 code page |
 | `win32-pane-info.sh` | `pane_current_command`, `automatic-rename` and `pane_current_path` for Git Bash, cmd.exe and PowerShell, background commands, programs with shells of their own, Windows command line names |
@@ -533,10 +558,10 @@ cmake --build build\release
 ```
 
 With the Visual Studio vcpkg component, the toolchain file is
-`<Visual Studio>\VC\vcpkg\scripts\buildsystems\vcpkg.cmake`. CI uses the
-multi-configuration Visual Studio generator instead (`-G "Visual Studio 17
-2022"`, then `cmake --build build --config Debug|Release`, binaries in
-`build\Debug` and `build\Release`).
+`<Visual Studio>\VC\vcpkg\scripts\buildsystems\vcpkg.cmake`. CI gives no
+`-G`, so it uses the generator of the newest Visual Studio it finds, which
+builds several configurations in one directory (`cmake --build build --config
+Debug|Release`, binaries in `build\Debug` and `build\Release`).
 
 The resulting `tmux.exe` is a single statically-linked binary with the
 manifest embedded (`-DTMUX_WIN32_MANIFEST=OFF` leaves it out). Copy it to a
