@@ -469,7 +469,7 @@ popup_menu_done(__unused struct menu *menu, __unused u_int choice,
 	switch (key) {
 	case 'p':
 		pb = paste_get_top(NULL);
-		if (pb != NULL) {
+		if (pb != NULL && pd->job != NULL) {
 			buf = paste_buffer_data(pb, &len);
 			bufferevent_write(job_get_event(pd->job), buf, len);
 		}

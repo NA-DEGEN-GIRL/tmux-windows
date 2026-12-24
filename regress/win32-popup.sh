@@ -2,10 +2,10 @@
 
 # Windows popups (PTY jobs on a pseudo console): display-popup -E closes
 # when its command exits, repeated popups do not leak console hosts,
-# Ctrl-C reaches the popup's command, popups are resized with the client and
-# a program that does not exist is only an error. A client of the inner
-# server under test runs in a pane of an outer server, whose capture-pane
-# shows what the client drew.
+# Ctrl-C reaches the popup's command, popups are resized with the client, a
+# program that does not exist is only an error and the popup menu. A client
+# of the inner server under test runs in a pane of an outer server, whose
+# capture-pane shows what the client drew.
 # Must be run on Windows (Git Bash).
 
 CMD_EXE=$(cygpath -w "$(command -v cmd.exe)")
@@ -127,6 +127,41 @@ case "$RC $R" in
 *)
 	fail "popup with a program that does not exist: exit $RC, $R" ;;
 esac
+
+# 5. The menu of a popup, opened with the right mouse button on its border.
+# Pasting must do nothing if the program has exited, and a popup turned into
+# a pane keeps its program.
+$IN set -g mouse on
+$IN set-buffer popup-paste
+menu() {
+	R=$($OUTER capture-pane -p -t o | tr -d '\r' | grep -n '┌' |
+	    head -1 | cut -d: -f1)
+	$OUTER send-keys -t o -l "$(printf '\033[<2;15;%dM' "$R")"
+	R=$(wait_for "\$OUTER capture-pane -p -t o | grep -c 'Fill Space'" 1 20)
+	[ "$R" = 1 ] || fail "popup menu did not open"
+}
+$IN bind -n F6 display-popup -x 5 -y 20 -w 40 -h 10 "echo popup-gone"
+$OUTER send-keys -t o F6
+wait_for "\$OUTER capture-pane -p -t o | grep -c popup-gone" 1 20 >/dev/null
+wait_for conhosts "$BASE" 20 >/dev/null
+menu
+$OUTER send-keys -t o p
+sleep 1
+$OUTER send-keys -t o Escape
+R=$(wait_for border 0 20)
+[ "$R" = 0 ] && pass "paste into a popup that has exited" ||
+	fail "paste into a popup that has exited: $($IN ls 2>&1)"
+$IN bind -n F5 display-popup -E -x 5 -y 20 -w 40 -h 10 "$CMD_EXE"
+$OUTER send-keys -t o F5
+wait_for "\$OUTER capture-pane -p -t o | grep -c '│Microsoft'" 1 20 >/dev/null
+menu
+$OUTER send-keys -t o v
+R=$(wait_for "\$IN list-panes -t s | wc -l" 2 20)
+$IN send-keys -t s:.1 'set /a 6*7' Enter
+R="$R $(wait_for "\$IN capture-pane -p -t s:.1 | grep -c '^42'" 1 20)"
+[ "$R" = "2 1" ] && pass "popup turned into a pane" ||
+	fail "popup turned into a pane: $R"
+
 R=$($IN list-clients 2>&1 | wc -l)
 [ "$R" = 1 ] || fail "$R inner clients at the end"
 
