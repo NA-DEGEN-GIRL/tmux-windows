@@ -1337,6 +1337,12 @@ window_pane_resize(struct window_pane *wp, u_int sx, u_int sy)
 	wp->sy = sy;
 
 	log_debug("%s: %%%u resize %ux%u", __func__, wp->id, sx, sy);
+#ifdef _WIN32
+	if (wp->win32_pty != NULL) {
+		screen_resize_console(&wp->base, sx, sy,
+		    wp->base.saved_grid == NULL);
+	} else
+#endif
 	screen_resize(&wp->base, sx, sy, wp->base.saved_grid == NULL);
 
 	wme = TAILQ_FIRST(&wp->modes);

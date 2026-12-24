@@ -90,6 +90,7 @@ timeout (`TMUX_TEST_TIMEOUT`, default 600 s); exit 77 means skipped:
 - `win32-keys.sh` — key handling (15 tests, tests effects not raw codes)
 - `win32-has-session.sh` — exit code validation
 - `win32-layout.sh` — pane dimension verification (7 tests)
+- `win32-history.sh` — no lines are lost or repeated when a pane is resized
 - `win32-control-client.sh` — control mode and complex pane operations (7 tests)
 - `win32-attach.sh` — attached clients: names, suspend, lock, detach -P, nesting, control mode
 - `win32-ipc.sh` — client/server IPC: autostart args, auth, concurrency, label checks, foreign pipes

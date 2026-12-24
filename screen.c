@@ -399,6 +399,88 @@ screen_resize(struct screen *s, u_int sx, u_int sy, int reflow)
 	screen_resize_cursor(s, sx, sy, reflow, 1, 1);
 }
 
+#ifdef _WIN32
+/*
+ * Resize the screen of a pane in the same way as its pseudo console. This has
+ * no history and draws the whole screen again when it changes size, so a line
+ * which is in a different place here would be written over and lost:
+ *
+ * - If there is too little space, only blank lines are deleted from the bottom
+ *   and then lines are moved from the top into the history.
+ *
+ * - If there is more space, it is left blank at the bottom rather than filled
+ *   with lines from the history.
+ */
+void
+screen_resize_console(struct screen *s, u_int sx, u_int sy, int reflow)
+{
+	struct grid	*gd = s->grid;
+	u_int		 wx, wy, px, top, end, cy, i;
+
+	if (sx < 1)
+		sx = 1;
+	if (sy < 1)
+		sy = 1;
+
+	/* If there is no history, there is nothing to lose. */
+	if (~gd->flags & GRID_HISTORY) {
+		screen_resize(s, sx, sy, reflow);
+		return;
+	}
+
+	/* Find the last line in use. Nothing can follow it. */
+	for (end = gd->sy; end > s->cy + 1; end--) {
+		if (grid_peek_line(gd, gd->hsize + end - 1)->cellused != 0)
+			break;
+	}
+	gd->linedata[gd->hsize + end - 1].flags &= ~GRID_LINE_WRAPPED;
+
+	/*
+	 * Remove the blank lines, change the width and find where the line at
+	 * the top is now. If it is joined to a line in the history, that has
+	 * to stay there and the pseudo console draws its part again.
+	 */
+	grid_wrap_position(gd, 0, gd->hsize, &wx, &wy);
+	screen_resize(s, sx, end, reflow);
+	grid_unwrap_position(gd, &px, &top, wx, wy);
+	if (px != 0) {
+		gd->linedata[top].flags &= ~GRID_LINE_WRAPPED;
+		top++;
+	}
+
+	/* Move the top down if there are too many lines after it. */
+	end = gd->hsize + gd->sy;
+	if (end - top > sy)
+		top = end - sy;
+	cy = gd->hsize + s->cy;
+	log_debug("%s: lines %u to %u, cursor %u, history %u", __func__, top,
+	    end, cy, gd->hsize);
+
+	if (s->write_list != NULL)
+		screen_write_free_list(s);
+
+	grid_adjust_lines(gd, top + sy);
+	for (i = end; i < top + sy; i++)
+		grid_empty_line(gd, i, 8);
+	if (top >= gd->hsize)
+		gd->hscrolled += top - gd->hsize;
+	else if (gd->hscrolled >= gd->hsize - top)
+		gd->hscrolled -= gd->hsize - top;
+	else
+		gd->hscrolled = 0;
+	gd->hsize = top;
+	gd->sy = sy;
+	gd->scroll_generation++;
+
+	s->cy = (cy > top) ? cy - top : 0;
+	s->rupper = 0;
+	s->rlower = screen_size_y(s) - 1;
+
+	if (s->write_list != NULL)
+		screen_write_make_list(s);
+}
+#endif
+
 static void
 screen_resize_y(struct screen *s, u_int sy, int eat_empty, u_int *cy)
 {
@@ -762,7 +844,11 @@ screen_alternate_off(struct screen *s, struct grid_cell *gc, int cursor)
 	 */
 	if (s->saved_flags & GRID_HISTORY)
 		s->grid->flags |= GRID_HISTORY;
+#ifdef _WIN32
+	screen_resize_console(s, sx, sy, 1);
+#else
 	screen_resize(s, sx, sy, 1);
+#endif
 
 	grid_destroy(s->saved_grid);
 	s->saved_grid = NULL;

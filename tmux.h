@@ -3565,6 +3565,9 @@ void	 screen_pop_title(struct screen *);
 void	 screen_set_progress_bar(struct screen *, enum progress_bar_state, int);
 void	 screen_resize(struct screen *, u_int, u_int, int);
 void	 screen_resize_cursor(struct screen *, u_int, u_int, int, int, int);
+#ifdef _WIN32
+void	 screen_resize_console(struct screen *, u_int, u_int, int);
+#endif
 void	 screen_set_selection(struct screen *, u_int, u_int, u_int, u_int,
 	     u_int, u_int, int, struct grid_cell *);
 void	 screen_clear_selection(struct screen *);

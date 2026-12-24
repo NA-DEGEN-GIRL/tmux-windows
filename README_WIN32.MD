@@ -226,7 +226,10 @@ work for cmd.exe, PowerShell and Git Bash panes; see Pane Command And Path.
    Child processes are spawned with `CreatePseudoConsole()`. Two bridge threads
    shuttle I/O between the ConPTY pipe handles and a Winsock socket pair so that
    libevent can drive all I/O through `select()`. Pseudo consoles are closed
-   off the main thread and freed only after their threads exit.
+   off the main thread and freed only after their threads exit. A pseudo
+   console has no history and draws its whole screen again after a resize, so
+   a pane is resized by the same rules: new space stays blank at the bottom
+   and is not filled from the history.
 
 3. **Signals: Console events + polling + self-pipe pattern.**
    A console control handler catches Ctrl+C (SIGINT) and window close
@@ -383,6 +386,7 @@ $ExecutionContext.InvokeCommand.LocationChangedAction = {
 | `control.c` | Control mode over the tty channel; CR before LF dropped |
 | `cmd-run-shell.c`, `cmd-pipe-pane.c` | CRLF output lines; pipe-pane standard handles for `-I`/`-O` |
 | `window.c`, `server-fn.c` | Wait for pane output end of file before destroying a pane; ConPTY cleanup |
+| `screen.c` | `screen_resize_console()`: resize a pane like its pseudo console, so that no lines are lost |
 | `environ.c` | Case-insensitive variable names |
 | `regsub.c` | Anchored and empty matches |
 
@@ -449,6 +453,7 @@ CI runs `ctest -L unit`, which selects all three.
 | `win32-keys.sh` (15 tests) | Enter, literals, Space, Tab, Escape, Ctrl-C, copy mode keys, F-keys, Backspace, modifiers, mouse key names, punctuation, UTF-8 key metadata |
 | `win32-has-session.sh` | Port of upstream `has-session-return.sh` exit codes |
 | `win32-layout.sh` (7 tests) | Pane geometry after splits and layouts |
+| `win32-history.sh` | Lines printed in a pane are neither lost nor repeated when it is resized, split, or resized in the alternate screen |
 | `win32-control-client.sh` (7 tests) | A control client with piped stdin runs or fails promptly, then the upstream control-client pane operations |
 | `win32-attach.sh` | Unique client names, suspend-client, lock-command, console restore on detach, `detach-client -P` (and sparing a parent off the console), the nested session guard, control mode from pipes (with CRLF) and from a console |
 | `win32-ipc.sh` | `-f`/`-v` and non-ASCII arguments reaching an auto-started server, silent or bad connections, many concurrent clients, concurrent server start, piped clients and attach, dying servers, `-D` servers staying, label checks, refusing foreign pipes, Node with piped stdio, the TTY queue limit, a busy server |
