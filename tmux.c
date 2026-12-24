@@ -670,11 +670,10 @@ main(int argc, char **argv)
 			    sizeof *cfg_files);
 
 #ifdef _WIN32
-			if (strcmp(optarg, "/dev/null") == 0)
-				cfg_files[cfg_nfiles++] = xstrdup("NUL");
-			else
-#endif
+			cfg_files[cfg_nfiles++] = win32_path_expand(optarg);
+#else
 			cfg_files[cfg_nfiles++] = xstrdup(optarg);
+#endif
 			cfg_quiet = 0;
 			break;
 		case 'h':

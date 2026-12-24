@@ -787,17 +787,11 @@ client_server_failure(void)
 static char *
 client_server_config_path(const char *path)
 {
-	char	*copy, resolved[PATH_MAX];
+	char	resolved[PATH_MAX];
 
-	if (_stricmp(path, "NUL") == 0 || strncmp(path, "~/", 2) == 0)
+	if (_stricmp(path, "NUL") == 0 ||
+	    _fullpath(resolved, path, sizeof resolved) == NULL)
 		return (xstrdup(path));
-	copy = xstrdup(path);
-	/* Undo the MSYS escape of a drive colon: C\:/foo is C:/foo. */
-	if (copy[0] != '\0' && copy[1] == '\\' && copy[2] == ':')
-		memmove(copy + 1, copy + 2, strlen(copy + 2) + 1);
-	if (_fullpath(resolved, copy, sizeof resolved) == NULL)
-		return (copy);
-	free(copy);
 	return (xstrdup(resolved));
 }
 

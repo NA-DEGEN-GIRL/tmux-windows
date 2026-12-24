@@ -81,14 +81,17 @@ win32_path_equal(const char *a, const char *b)
 
 /*
  * Copy a path, changing a drive written by an MSYS or Cygwin program (/c/x,
- * /cygdrive/c/x, or C\:/x when the colon has been escaped) to C:/x.
+ * /cygdrive/c/x, or C\:/x when the colon has been escaped) to C:/x, and
+ * /dev/null to what it is called here.
  */
 static char *
-win32_path_fix_drive(const char *path)
+win32_path_fix(const char *path)
 {
 	const char	*rest;
 	char		*out, drive;
 
+	if (strcmp(path, "/dev/null") == 0)
+		return (xstrdup("\\\\.\\NUL"));
 	if (strncmp(path, "/cygdrive/", 10) == 0 && win32_is_drive(path[10]) &&
 	    (path[11] == '/' || path[11] == '\0')) {
 		drive = path[10];
@@ -116,7 +119,7 @@ win32_path_from_posix(const char *path)
 {
 	char	*out, *cp;
 
-	out = win32_path_fix_drive(path);
+	out = win32_path_fix(path);
 	for (cp = out; *cp != '\0'; cp++) {
 		if (*cp == '/')
 			*cp = '\\';
@@ -135,7 +138,7 @@ win32_path_expand(const char *path)
 	char		*out;
 
 	if (path[0] != '~' || !win32_is_separator(path[1]))
-		return (win32_path_fix_drive(path));
+		return (win32_path_fix(path));
 	if ((home = find_home()) == NULL)
 		home = "";
 	xasprintf(&out, "%s%s", home, path + 1);
@@ -251,7 +254,7 @@ win32_glob(const char *cwd, const char *path, char ***paths)
 	const char		*rest;
 	size_t			 len;
 
-	pattern = win32_path_fix_drive(path);
+	pattern = win32_path_fix(path);
 	rest = pattern;
 
 	/*

@@ -110,7 +110,7 @@ printf "120 40\n" | cmp -s $OUT - || fail "5: size is $(cat $OUT)"
 echo "PASS 5: detached session size"
 restart
 
-# 6. -f /dev/null translation: the server must be told NUL, not /dev/null.
+# 6. -f /dev/null translation: the server must be told \\.\NUL, not /dev/null.
 # MSYS_NO_PATHCONV keeps Git Bash from rewriting /dev/null itself.
 MSYS_NO_PATHCONV=1 $TEST_TMUX -L$LABEL -f /dev/null new -d -snull \
     < /dev/null || exit 1
@@ -118,7 +118,7 @@ $TMUX ls -F '#{session_name}' | tr -d '\r' >$OUT
 printf "null\n" | cmp -s $OUT - || fail "6: ls after -f /dev/null"
 CONFIG=$($TMUX display -p '#{config_files}' | tr -d '\r')
 case "$(norm "$CONFIG")" in
-nul)
+nul | '\\.\nul')
 	echo "PASS 6: -f /dev/null is NUL" ;;
 */dev/null*)
 	fail "6: config files are '$CONFIG'" ;;

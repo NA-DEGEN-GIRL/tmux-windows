@@ -127,11 +127,11 @@ Most items below have a regression test (see Regression Tests).
   (stdin, including large pipes), `save-buffer FILE` (`-a` appends) and
   `save-buffer -`, `show-buffer`. Files, pipes and consoles are read by a
   thread feeding a socket pair and written synchronously; paths are UTF-8.
-- **Paths** given to these commands and to `history-file` may use either
+- **Paths** given to these commands, `-f` and `history-file` may use either
   separator, start with `~/` or `~\` (cmd.exe and PowerShell do not expand
   it), be UNC or `\\?\` paths, or name a drive as MSYS and Cygwin programs do
   (`/c/...`, `/cygdrive/c/...`). Relative ones are taken from the client's
-  directory.
+  directory. `/dev/null` is the null device.
 - **Wildcards**: `source-file` expands `*`, `?` and `[...]` in any part of the
   path, ignoring case; names starting with a dot are matched only by a
   pattern that does too, and the files are read in order of name. A backslash
@@ -283,7 +283,7 @@ cross-platform differences are handled automatically:
 
 | Flag / Feature | Unix | Windows |
 |---------------|------|---------|
-| `-f /dev/null` | Opens `/dev/null` | Translated to `NUL` automatically |
+| `-f /dev/null` | Opens `/dev/null` | Translated to `\\.\NUL` automatically |
 | `-f FILE`, `-v` | Inherited by the forked server | Passed to an auto-started server (`-f` as an absolute path) |
 | `-L name` | Socket in `/tmp/tmux-$UID/` | Named pipe `\\.\pipe\tmux-<user>-<name>`; names are limited to `[A-Za-z0-9._-]` |
 | `-S /path/to/sock` | Unix domain socket file | Basename used as the label (warning emitted) and checked like `-L` |
@@ -369,7 +369,7 @@ $ExecutionContext.InvokeCommand.LocationChangedAction = {
 
 | File | Changes |
 |------|---------|
-| `tmux.c` | UTF-8 `argv`/environment and binary stdout/stderr at startup; shell detection (`$SHELL`, `$COMSPEC`); label naming and validation; `/dev/null` → `NUL` for `-f`; `-S` basename; `checkshell()` Unix path guard |
+| `tmux.c` | UTF-8 `argv`/environment and binary stdout/stderr at startup; shell detection (`$SHELL`, `$COMSPEC`); label naming and validation; forms of path for `-f`; `-S` basename; `checkshell()` Unix path guard |
 | `client.c` | Server autostart with `-f`/`-v` and failure reporting; tty channel for consoles and control mode; console input thread; client-driven resize; lock, suspend and `detach -P`; console restore |
 | `server.c` | `win32_ipc_create_server()`; asynchronous authentication with a deadline and a bound on pending connections; bounded pending TTY queue; `exit-empty` for auto-started servers |
 | `server-client.c` | tty channel matching; `MSG_RESIZE`; nested client check by pane ancestry; "not a terminal" for clients without a console |
@@ -457,7 +457,7 @@ CI runs `ctest -L unit`, which selects all three.
 | `win32-control-client.sh` (7 tests) | A control client with piped stdin runs or fails promptly, then the upstream control-client pane operations |
 | `win32-attach.sh` | Unique client names, suspend-client, lock-command, console restore on detach, `detach-client -P` (and sparing a parent off the console), the nested session guard, control mode from pipes (with CRLF) and from a console |
 | `win32-ipc.sh` | `-f`/`-v` and non-ASCII arguments reaching an auto-started server, silent or bad connections, many concurrent clients, concurrent server start, piped clients and attach, dying servers, `-D` servers staying, label checks, refusing foreign pipes, Node with piped stdio, the TTY queue limit, a busy server |
-| `win32-files.sh` | `load-buffer`/`save-buffer`/`show-buffer`/`source-file` with files, `-` and pipes, `source -n`, non-ASCII paths, binary output (no CR), relative, `~`, MSYS style and `\\?\` paths, wildcards, `source-file -q`, configuration files and prompt history in the home directory |
+| `win32-files.sh` | `load-buffer`/`save-buffer`/`show-buffer`/`source-file` with files, `-` and pipes, `source -n`, non-ASCII paths, binary output (no CR), relative, `~`, MSYS style and `\\?\` paths (also for `-f`), `/dev/null`, wildcards, `source-file -q`, configuration files and prompt history in the home directory |
 | `win32-jobs.sh` | `run-shell`, `if-shell` with cmd.exe/Git Bash/PowerShell, `#()`, `pipe-pane`, `copy-pipe`, shell and argument vector quoting, `.cmd` shims, exit status mapping, `tmux -c`, UTF-8 job output, servers started by a job |
 | `win32-process.sh` | Last output and status of exiting panes, Ctrl-C, environment and working directory, handle inheritance, many sequential and concurrent children, idle CPU, process tree kills, `kill-session` time, servers started from a pane |
 | `win32-popup.sh` | `display-popup -E` closing, no leaked console hosts, Ctrl-C and resize in popups, a popup with a program that does not exist, the popup menu (pasting, turning the popup into a pane) |

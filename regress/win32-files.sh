@@ -221,6 +221,23 @@ for d in "\\\\?\\$WDIR\\" "$UDIR/" "/cygdrive$UDIR/"; do
 	rm -f $DIR/form.txt
 done
 
+# The same for -f, which is for a new server to read.
+for f in "$UDIR/last.conf" "/cygdrive$UDIR/last.conf"; do
+	(
+		export MSYS_NO_PATHCONV=1
+		timeout 60 $TMUX2 -f "$f" new -d -s conf </dev/null
+		timeout 20 $TMUX2 show -gqv @src </dev/null >$DIR/out.txt
+		timeout 20 $TMUX2 kill-server </dev/null
+	)
+	check "-f $f" 'last\n' $DIR/out.txt
+done
+(
+	export MSYS_NO_PATHCONV=1
+	t source-file /dev/null </dev/null &&
+	    t save-buffer -b in /dev/null </dev/null &&
+	    t load-buffer /dev/null </dev/null
+) && pass "files can be /dev/null" || fail "files can be /dev/null"
+
 # 13. The home directory, using a second server which has the test directory
 # as its own. The configuration file is found in .config and read only once
 # even if XDG_CONFIG_HOME is the same directory, and prompt history is loaded
