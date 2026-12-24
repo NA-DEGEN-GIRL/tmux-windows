@@ -7,6 +7,10 @@ on:
   pull_request:
     branches: [master]
 
+# Only the release job needs to write.
+permissions:
+  contents: read
+
 jobs:
   build-and-test:
     runs-on: windows-latest
@@ -19,14 +23,14 @@ jobs:
       VCPKG_DEFAULT_BINARY_CACHE: ${{ github.workspace }}/vcpkg-cache
 
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
 
       - name: Create vcpkg binary cache directory
         shell: pwsh
         run: New-Item -ItemType Directory -Path "${{ env.VCPKG_DEFAULT_BINARY_CACHE }}" -Force
 
       - name: Restore vcpkg binary cache
-        uses: actions/cache@v4
+        uses: actions/cache@v6
         with:
           path: ${{ env.VCPKG_DEFAULT_BINARY_CACHE }}
           key: vcpkg-x64-windows-static-${{ hashFiles('vcpkg.json', 'CMakeLists.txt') }}
@@ -71,7 +75,7 @@ jobs:
 
       - name: Upload tested tmux.exe
         if: success()
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@v7
         with:
           name: tmux-windows-${{ matrix.config }}
           path: |
@@ -87,7 +91,7 @@ jobs:
     steps:
       # Ship exactly the Release binary the tests ran against.
       - name: Download tested Release build
-        uses: actions/download-artifact@v4
+        uses: actions/download-artifact@v8
         with:
           name: tmux-windows-Release
           path: release-staging
@@ -109,7 +113,7 @@ jobs:
           echo "ZIP_HASH=$hash" >> $env:GITHUB_ENV
 
       - name: Create GitHub Release
-        uses: softprops/action-gh-release@v2
+        uses: softprops/action-gh-release@v3
         with:
           files: |
             ${{ env.ZIP_NAME }}
