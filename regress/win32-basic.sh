@@ -2,7 +2,8 @@
 
 # Windows-specific basic functionality tests.
 # Tests ConPTY spawn, I/O, split windows, pane exit cleanup, session size,
-# /dev/null config translation, Unix -S path warning, and default-shell guard.
+# /dev/null config translation, Unix -S path warning, default-shell guard and
+# options set from the environment.
 # Must be run on Windows (Git Bash or similar).
 
 PATH=/bin:/usr/bin
@@ -148,6 +149,15 @@ if [ $RC -eq 0 ] || [ "$SHELLOPT" = /bin/bash ]; then
 fi
 $TMUX new-window -d -tshell: || fail "8: new-window after guard"
 echo "PASS 8: default-shell rejects a Unix path"
+
+# tmux itself is not a shell either, however its path is written.
+SELF=$(cygpath -w "$(readlink -f "$TEST_TMUX")")
+SELF=${SELF%.exe}
+for i in "$SELF.exe" "$(echo "$SELF" | tr 'a-z\\' 'A-Z/').EXE"; do
+	$TMUX set -g default-shell "$i" 2>/dev/null &&
+	    fail "8: set default-shell $i accepted"
+done
+echo "PASS 8a: default-shell rejects tmux"
 restart
 
 # The same from a configuration file, if -f reaches the server.
@@ -164,6 +174,25 @@ else
 	echo "SKIP 8b: -f is not passed to an auto-started server" \
 	    "(config files '$CONFIG')"
 fi
+restart
+
+# 9. Options from the environment: SHELL is not used if there is no such
+# program, and the keys are vi's only if the editor is, not for a directory
+# such as David's.
+env -u VISUAL SHELL='C:\no\such\shell.exe' \
+    EDITOR='C:\Users\david\notepad.exe' $TMUX $FNULL new -d -senv \
+    < /dev/null || exit 1
+SHELLOPT=$($TMUX show -gv default-shell | tr -d '\r')
+[ "$(norm "$SHELLOPT")" = "$(norm "$CMD_W")" ] ||
+    fail "9: default-shell is '$SHELLOPT' for a SHELL that does not exist"
+KEYS=$($TMUX show -gv mode-keys | tr -d '\r')
+[ "$KEYS" = emacs ] || fail "9: mode-keys is $KEYS for notepad.exe"
+restart
+env -u VISUAL EDITOR='C:\Program Files\Vim\vim.exe' $TMUX $FNULL \
+    new -d -senv < /dev/null || exit 1
+KEYS=$($TMUX show -gv mode-keys | tr -d '\r')
+[ "$KEYS" = vi ] || fail "9: mode-keys is $KEYS for vim.exe"
+echo "PASS 9: SHELL and EDITOR"
 $TMUX kill-server 2>/dev/null
 
 if [ $FAIL -ne 0 ]; then

@@ -81,10 +81,10 @@ getshell(void)
 	const char	*shell;
 
 	shell = getenv("SHELL");
-	if (shell != NULL && *shell != '\0')
+	if (checkshell(shell))
 		return (shell);
 	shell = getenv("COMSPEC");
-	if (shell != NULL && *shell != '\0')
+	if (checkshell(shell))
 		return (shell);
 	return (_PATH_BSHELL);
 #else
@@ -128,20 +128,27 @@ static int
 areshell(const char *shell)
 {
 	const char	*progname, *ptr;
-
-	if ((ptr = strrchr(shell, '/')) != NULL)
-		ptr++;
 #ifdef _WIN32
-	else if ((ptr = strrchr(shell, '\\')) != NULL)
-		ptr++;
+	size_t		 len;
 #endif
+
+	if ((ptr = PATH_LAST_SLASH(shell)) != NULL)
+		ptr++;
 	else
 		ptr = shell;
 	progname = getprogname();
 	if (*progname == '-')
 		progname++;
+#ifdef _WIN32
+	/* The program name never has an extension but the shell may do. */
+	len = strlen(progname);
+	if (strncasecmp(ptr, progname, len) == 0 &&
+	    (ptr[len] == '\0' || strcasecmp(ptr + len, ".exe") == 0))
+		return (1);
+#else
 	if (strcmp(ptr, progname) == 0)
 		return (1);
+#endif
 	return (0);
 }
 
@@ -576,6 +583,12 @@ main(int argc, char **argv)
 		_wputenv(L"TMUX_WIN32_AUTOSTART=");
 	}
 
+	/* Likewise the command of the job this was run from, if any. */
+	if (GetEnvironmentVariableW(L"TMUX_WIN32_JOB", NULL, 0) != 0) {
+		SetEnvironmentVariableW(L"TMUX_WIN32_JOB", NULL);
+		_wputenv(L"TMUX_WIN32_JOB=");
+	}
+
 	/*
 	 * Output is UTF-8 with LF line endings, as on Unix, whether it goes to
 	 * a console, a pipe or a file.
@@ -783,8 +796,8 @@ main(int argc, char **argv)
 	/* Override keys to vi if VISUAL or EDITOR are set. */
 	if ((s = getenv("VISUAL")) != NULL || (s = getenv("EDITOR")) != NULL) {
 		options_set_string(global_options, "editor", 0, "%s", s);
-		if (strrchr(s, '/') != NULL)
-			s = strrchr(s, '/') + 1;
+		if (PATH_LAST_SLASH(s) != NULL)
+			s = PATH_LAST_SLASH(s) + 1;
 		if (strstr(s, "vi") != NULL)
 			keys = MODEKEY_VI;
 		else

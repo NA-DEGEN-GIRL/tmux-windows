@@ -22,11 +22,14 @@ PRINTF_EXE=$(cygpath -w /usr/bin/printf.exe)
 
 [ -z "$TEST_TMUX" ] && TEST_TMUX=$(readlink -f ../tmux)
 TMUX="$TEST_TMUX -L${TMUX_TEST_LABEL:-jobs}"
+TMUX2="$TEST_TMUX -L${TMUX_TEST_LABEL:-jobs}-2"
 $TMUX kill-server 2>/dev/null
+$TMUX2 kill-server 2>/dev/null
 
 OUT=$(mktemp -d)
-trap "$TMUX kill-server 2>/dev/null; rm -rf $OUT" 0 1 15
+trap "$TMUX kill-server 2>/dev/null; $TMUX2 kill-server 2>/dev/null; rm -rf $OUT" 0 1 15
 WOUT=$(cygpath -w "$OUT")
+WTMUX=$(cygpath -w "$TEST_TMUX")
 
 FAIL=0
 fail() {
@@ -75,6 +78,9 @@ wait_file() {
 	return 1
 }
 
+# How long to give #() jobs, in seconds.
+DELAYS='1.2 1.2 3 6 12'
+
 start_server "$CMD_EXE"
 
 # 1. run-shell: output and exit status. Windows programs end lines with
@@ -118,19 +124,22 @@ start_server "$CMD_EXE"
 
 # 4. #() in a format: the job runs in the background and its output is
 # used by the next expansion. Starting a process must not push the
-# expansion over its time limit.
+# expansion over its time limit. A client's jobs go with it, so on a slow
+# machine it is no use trying again without giving them longer.
 R=
-n=0
-while [ $n -lt 5 ]; do
-	R=$($TMUX display -p 'A:#(echo fmt-ok)' \; run -d 1.2 \; \
+for d in $DELAYS; do
+	R=$($TMUX display -p 'A:#(echo fmt-ok)' \; run -d $d \; \
 	    display -p 'B:#(echo fmt-ok)' | tr -d '\r' | grep '^B:')
 	[ "$R" = "B:fmt-ok" ] && break
-	n=$((n + 1))
 done
 [ "$R" = "B:fmt-ok" ] && pass "#() expands" || fail "#() expands: '$R'"
-R=$($TMUX display -p 'X#(echo a)Y' \; run -d 1.2 \; \
-    display -p 'X#(echo a)Y#(echo b)Z' \; run -d 1.2 \; \
-    display -p 'X#(echo a)Y#(echo b)Z' | tr -d '\r' | tail -1)
+R=
+for d in $DELAYS; do
+	R=$($TMUX display -p 'X#(echo a)Y' \; run -d $d \; \
+	    display -p 'X#(echo a)Y#(echo b)Z' \; run -d $d \; \
+	    display -p 'X#(echo a)Y#(echo b)Z' | tr -d '\r' | tail -1)
+	[ "$R" = "XaYbZ" ] && break
+done
 [ "$R" = "XaYbZ" ] && pass "several #()" || fail "several #(): '$R'"
 
 # 5. pipe-pane: the command's stdin is the pane output.
@@ -266,15 +275,27 @@ R=$($TMUX run-shell -c "$WOUT\\ko" \
 [ "$R" = "$UTF8" ] && pass "PowerShell job output is UTF-8" ||
 	fail "PowerShell job output is not UTF-8: $R (expected $UTF8)"
 R=
-n=0
-while [ $n -lt 5 ]; do
-	R=$(cd "$OUT/ko" && $TMUX display -p 'A:#(dir /b)' \; run -d 1.2 \; \
+for d in $DELAYS; do
+	R=$(cd "$OUT/ko" && $TMUX display -p 'A:#(dir /b)' \; run -d $d \; \
 	    display -p 'B:#(dir /b)' | tr -d '\r' | sed -n 's/^B://p' | hex)
 	[ "$R" = "$UTF8" ] && break
-	n=$((n + 1))
 done
 [ "$R" = "$UTF8" ] && pass "#() output is UTF-8" ||
 	fail "#() output is not UTF-8: $R (expected $UTF8)"
+
+# 14. A server started by a job does not get the variable that holds the
+# job's command, so nor do its panes.
+$TMUX run-shell "\"$WTMUX\" -L${TMUX_TEST_LABEL:-jobs}-2 -fNUL new -d -s job"
+R=$($TMUX2 show-environment -g 2>&1 | tr -d '\r')
+case "$R" in
+*TMUX_WIN32_*)
+	fail "server started by a job: $(echo "$R" | grep TMUX_WIN32_)";;
+*[Pp][Aa][Tt][Hh]=*)
+	pass "environment of a server started by a job";;
+*)
+	fail "server started by a job: $R";;
+esac
+$TMUX2 kill-server 2>/dev/null
 
 $TMUX has -t s || fail "server is not running at the end"
 $TMUX kill-server 2>/dev/null
