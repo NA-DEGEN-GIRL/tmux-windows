@@ -574,7 +574,8 @@ fi
 # before, and which sends its nonce meanwhile, must not be dropped because the
 # time to do so is over when the server gets to it.
 cat >$DIR/stall.ps1 <<'EOF'
-param([int]$Server, [int]$Ms, [string]$Ready, [string]$Pipe, [string]$Early)
+param([int]$Server, [int]$Ms, [string]$Ready, [string]$Go, [string]$Pipe,
+    [string]$Early)
 Add-Type -TypeDefinition @'
 using System;
 using System.Runtime.InteropServices;
@@ -601,6 +602,10 @@ Start-Sleep -Milliseconds 500
 if ([Stall]::SuspendThread($h) -lt 0) { exit 1 }
 $s.Write($line, 0, $line.Length)
 Set-Content -Path $Ready -Value held
+# Count from when the client starts, which may be a while on a busy machine.
+for ($i = 0; $i -lt 600 -and -not (Test-Path $Go); $i++) {
+    Start-Sleep -Milliseconds 100
+}
 Start-Sleep -Milliseconds $Ms
 [Stall]::ResumeThread($h) | Out-Null
 try { $got = (New-Object IO.StreamReader($s)).ReadLine() } catch { $got = "$_" }
@@ -612,11 +617,12 @@ PID=$(t display -p '#{pid}' </dev/null | tr -d '\r')
 SP=$(t display -p '#{socket_path}' </dev/null | tr -d '\r')
 rm -f $DIR/stalled
 "$POWERSHELL" -NoProfile -ExecutionPolicy Bypass -File "$WDIR\\stall.ps1" \
-    -Server $PID -Ms 8000 -Ready "$WDIR\\stalled" -Pipe "$SP" \
-    -Early "$WDIR\\early" >$DIR/stall.out 2>&1 &
+    -Server $PID -Ms 8000 -Ready "$WDIR\\stalled" -Go "$WDIR\\go" \
+    -Pipe "$SP" -Early "$WDIR\\early" >$DIR/stall.out 2>&1 &
 STALL=$!
 if wait_file $DIR/stalled; then
 	S=$(date +%s)
+	echo go >$DIR/go
 	timeout 30 $TMUX has-session -t busy </dev/null >$DIR/out 2>&1
 	R=$?
 	E=$(($(date +%s) - S))
