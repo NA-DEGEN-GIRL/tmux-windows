@@ -146,13 +146,18 @@ R="$R, $(wait_for border 0 20) lines, $(wait_for panes 1 20) panes"
 [ "$R" = "target pane has exited, 8 lines, 0 lines, 1 panes" ] &&
 	pass "paste into a popup that has exited" ||
 	fail "paste into a popup that has exited: $R"
-$IN bind -n F5 display-popup -E -x 5 -y 20 -w 40 -h 10 "$CMD_EXE"
+$IN bind -n F5 display-popup -E -T popup-title -x 5 -y 20 -w 40 -h 10 "$CMD_EXE"
 $OUTER send-keys -t o F5
 wait_for "\$OUTER capture-pane -p -t o | grep -c '│Microsoft'" 1 20 >/dev/null
 $IN paste-buffer -t s
 $OUTER send-keys -t o Enter
 R=$(wait_for "\$OUTER capture-pane -p -t o | grep -c '│42'" 1 20)
 [ "$R" = 1 ] && pass "paste into a popup" || fail "paste into a popup: $R"
+# The path of the program, which the console host reports as its title, must
+# not have replaced the title of the popup.
+R=$($OUTER capture-pane -p -t o | grep -c '┌.*popup-title')
+[ "$R" = 1 ] && pass "title of a popup" ||
+	fail "title of a popup: $($IN display -p -t s '#{pane_title}')"
 PID=$($IN display -p -t s '#{pane_pid}' | tr -d '\r')
 $IN display-popup -C
 running() {

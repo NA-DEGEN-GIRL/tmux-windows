@@ -187,6 +187,11 @@ Most items below have a regression test (see Regression Tests).
 work for cmd.exe, PowerShell and Git Bash panes, and `#{pane_path}` for
 shells that report their directory; see Pane Command And Path.
 
+`#{pane_title}` is the path of the pane's program until that sets a title,
+because Windows gives a console this title. A title given with `-T` or
+`select-pane -T` stays instead of it, until the program sets one of its own
+(with `allow-set-title off` it cannot).
+
 ### Terminal features
 
 - **terminal-features** patterns are matched with `fnmatch`, so the
@@ -397,7 +402,7 @@ $ExecutionContext.InvokeCommand.LocationChangedAction = {
 | `tty-keys.c` | The primary device attributes do not mark the end of the terminal's answers |
 | `utf8.c` | tmux's own UTF-8 decoder and encoder |
 | `tmux.h`, `input-keys.c` | Key codes whose types fit in the 32-bit enumerations of MSVC |
-| `input.c` | OSC 9;9 with Windows paths |
+| `input.c` | OSC 9;9 with Windows paths; the title a console starts with does not replace one the user has given |
 | `cmd-parse.y` | CRLF line endings and a UTF-8 byte order mark |
 | `control.c` | Control mode over the tty channel; CR before LF dropped |
 | `cmd-run-shell.c`, `cmd-pipe-pane.c` | CRLF output lines; pipe-pane standard handles for `-I`/`-O` |
@@ -476,10 +481,10 @@ CI runs `ctest -L unit`, which selects all three.
 | `win32-files.sh` | `load-buffer`/`save-buffer`/`show-buffer`/`source-file` with files, `-` and pipes, `source -n`, non-ASCII paths, binary output (no CR), relative, `~`, MSYS style and `\\?\` paths (also for `-f`), `/dev/null`, wildcards, `source-file -q`, configuration files and prompt history in the home directory |
 | `win32-jobs.sh` | `run-shell`, `if-shell` with cmd.exe/Git Bash/PowerShell, `#()`, `pipe-pane`, `copy-pipe`, shell and argument vector quoting, `.cmd` shims, exit status mapping, `tmux -c`, UTF-8 job output, servers started by a job |
 | `win32-process.sh` | Last output and status of exiting panes, Ctrl-C (also for a client that is waiting), environment and working directory, handle inheritance, many sequential and concurrent children, idle CPU, process tree kills, `kill-session` time, servers started from a pane |
-| `win32-popup.sh` | `display-popup -E` closing, no leaked console hosts, Ctrl-C and resize in popups, a popup with a program that does not exist, pasting, `display-popup -C`, exit statuses of popups and `split-window -W` |
+| `win32-popup.sh` | `display-popup -E` closing, no leaked console hosts, Ctrl-C and resize in popups, a popup with a program that does not exist, pasting, `display-popup -T` and `-C`, exit statuses of popups and `split-window -W` |
 | `win32-text.sh` | strftime, regex, fnmatch, widths, copy mode search, non-ASCII `send-keys`, and through a nested client: terminal features, mouse, cursor style and colour, OSC 52, the buffer editor |
 | `win32-unicode.sh` (8 tests) | Korean option values, names, `send-keys -l` (also outside the BMP), `-e`, `-c`, a non-ANSI install directory, and (with `mt.exe`) a copy of `tmux.exe` without the UTF-8 code page |
-| `win32-pane-info.sh` | `pane_current_command`, `automatic-rename` and `pane_current_path` for Git Bash, cmd.exe and PowerShell, background commands, programs with shells of their own, Windows command line names, `pane_path` from OSC 9;9 |
+| `win32-pane-info.sh` | `pane_current_command`, `automatic-rename` and `pane_current_path` for Git Bash, cmd.exe and PowerShell, background commands, programs with shells of their own, Windows command line names, `pane_path` from OSC 9;9, `pane_title` |
 | `win32-install.sh` | `install-user.ps1` with a scratch install directory and registry key, under Windows PowerShell and pwsh |
 
 Note: The tests use `OUT` instead of `TMP` for temp file variables to avoid

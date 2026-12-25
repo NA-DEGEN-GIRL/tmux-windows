@@ -2955,6 +2955,11 @@ input_exit_osc(struct input_ctx *ictx)
 	switch (option) {
 	case 0:
 	case 2:
+#ifdef _WIN32
+		if (wp != NULL &&
+		    win32_pty_keep_title(wp->win32_pty, sctx->s->title, p))
+			break;
+#endif
 		if (wp != NULL &&
 		    options_get_number(wp->options, "allow-set-title") &&
 		    screen_set_title(sctx->s, p, CLEAN_UNTRUSTED)) {

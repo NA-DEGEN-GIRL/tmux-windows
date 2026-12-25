@@ -517,6 +517,7 @@ spawn_pane(struct spawn_context *sc, char **cause)
 		}
 		sp.env = child;
 		sp.cwd = new_wp->cwd;
+		sp.title = new_wp->base.title;
 
 		pty = win32_pty_spawn(&sp, ws.ws_col, ws.ws_row, &new_wp->pid,
 		    &cp);

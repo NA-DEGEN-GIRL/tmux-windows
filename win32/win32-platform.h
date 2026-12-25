@@ -1148,6 +1148,7 @@ struct win32_spawn {
 	char		**argv;
 	struct environ	 *env;		/* child environment, NULL to inherit */
 	const char	 *cwd;		/* working directory, NULL to inherit */
+	const char	 *title;	/* title of the pane, or NULL */
 	int		  flags;
 #define WIN32_SPAWN_UTF8 0x1	/* cmd.exe's console code page is UTF-8 */
 
@@ -1208,6 +1209,7 @@ struct win32_pty;
 struct win32_pty *win32_pty_spawn(struct win32_spawn *, int, int, pid_t *,
 	     char **);
 int	 win32_pty_resize(struct win32_pty *, int, int);
+int	 win32_pty_keep_title(struct win32_pty *, const char *, const char *);
 void	 win32_pty_close(struct win32_pty *);
 int	 win32_pty_get_fd(struct win32_pty *);
 int	 win32_socket_drained(int);
