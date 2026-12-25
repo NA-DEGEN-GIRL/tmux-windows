@@ -607,7 +607,10 @@ when bison was found).
 
 CI builds run automatically on every push to `master` and on pull requests
 via GitHub Actions (`.github/workflows/ci.yml`): Debug and Release, the
-`unit` ctest label and `regress/win32-run-all.sh` against each. Tagged
+`unit` ctest label and `regress/win32-run-all.sh` against each. It also
+builds with images and checks that the committed `cmd-parse.c` is what bison
+makes of `cmd-parse.y`. For pull requests, upstream's
+`.github/workflows/build.yml` builds tmux on Linux and macOS too. Tagged
 releases (`v*`) package the tested Release `tmux.exe` as a zip with its
 SHA256.
 

@@ -79,9 +79,11 @@ committed copy is stale; after editing `cmd-parse.y` run
 ## Test Suite
 
 CI runs `ctest -L unit` and `regress/win32-run-all.sh` against the Debug
-and the Release build. `win32-run-all.sh` runs every `regress/win32-*.sh`
-script (new ones automatically), each with its own server label and a
-timeout (`TMUX_TEST_TIMEOUT`, default 600 s); exit 77 means skipped:
+and the Release build, builds with `-DTMUX_ENABLE_IMAGES=ON` and compares
+`cmd-parse.c` with what bison makes of `cmd-parse.y`. `win32-run-all.sh`
+runs every `regress/win32-*.sh` script (new ones automatically), each with
+its own server label and a timeout (`TMUX_TEST_TIMEOUT`, default 600 s);
+exit 77 means skipped:
 - `win32-basic.sh` — core session/window/pane operations, `SHELL` and `EDITOR` (9 tests)
 - `win32-crash.sh` — commands that used to crash the server, such as starting a program that does not exist
 - `win32-claude-swarm.sh` — multi-pane agent team usage and an agent driver sequence (11 tests)
