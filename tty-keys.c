@@ -1600,8 +1600,17 @@ tty_keys_device_attributes(struct tty *tty, const char *buf, size_t len,
 	log_debug("%s: received primary DA %.*s", c->name, (int)*size, buf);
 
 	tty_update_features(tty);
+#ifdef _WIN32
+	/*
+	 * The console answers this itself, often before the terminal behind it
+	 * has answered the other requests, so this does not mark the end of the
+	 * replies. Any still to come must not be taken for keys.
+	 */
+	tty->flags |= TTY_HAVEDA;
+#else
 	tty->flags |= TTY_ALL_REQUEST_FLAGS;
 	tty->flags &= ~(TTY_WAITBG|TTY_WAITFG);
+#endif
 
 	return (0);
 }

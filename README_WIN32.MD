@@ -194,6 +194,10 @@ work for cmd.exe, PowerShell and Git Bash panes; see Pane Command And Path.
   (bracketed paste, cursor colour and style, clipboard, focus, hyperlinks,
   mouse, overline, progress bar, strikethrough, synchronized output, title,
   underline styles) and other terminals from `TERM_PROGRAM`.
+- **Terminal answers**: the console answers some of the questions tmux asks
+  when a client attaches itself, before the terminal behind it has answered
+  the others. So on Windows the primary device attributes do not end the
+  wait for answers, and a late one is not typed into the pane.
 - The built-in capability table includes `Ms` (OSC 52), so
   `set-clipboard on` sends copies to the terminal with OSC 52; `Ss`/`Se`
   (cursor style) and `Cs`/`Cr` (cursor colour); `kmous`, so `mouse on`
@@ -383,6 +387,7 @@ $ExecutionContext.InvokeCommand.LocationChangedAction = {
 | `names.c`, `osdep-windows.c` | Foreground process and working directory from the pseudoconsole; shared `automatic-rename` timer; Windows command lines in `parse_window_name` |
 | `compat/imsg-buffer.c` | Gathered `WSASend` that drains only what was sent; `WSAGetLastError()` for Winsock errors |
 | `tty.c`, `tty-term.c`, `tty-features.c` | Built-in capabilities; `fnmatch` for `terminal-features`; features from `WT_SESSION`/`TERM_PROGRAM`; the client owns its console modes |
+| `tty-keys.c` | The primary device attributes do not mark the end of the terminal's answers |
 | `utf8.c` | tmux's own UTF-8 decoder and encoder |
 | `tmux.h`, `input-keys.c` | Key codes whose types fit in the 32-bit enumerations of MSVC |
 | `cmd-parse.y` | CRLF line endings and a UTF-8 byte order mark |
@@ -458,7 +463,7 @@ CI runs `ctest -L unit`, which selects all three.
 | `win32-layout.sh` (7 tests) | Pane geometry after splits and layouts |
 | `win32-history.sh` | Lines printed in a pane are neither lost nor repeated when it is resized, split, or resized in the alternate screen |
 | `win32-control-client.sh` (7 tests) | A control client with piped stdin runs or fails promptly, then the upstream control-client pane operations |
-| `win32-attach.sh` | Unique client names, suspend-client, lock-command, console restore on detach, `detach-client -P` (and sparing a parent off the console), the nested session guard, control mode from pipes (with CRLF) and from a console |
+| `win32-attach.sh` | Unique client names, late answers of the terminal, suspend-client, lock-command, console restore on detach, `detach-client -P` (and sparing a parent off the console), the nested session guard, control mode from pipes (with CRLF) and from a console |
 | `win32-ipc.sh` | `-f`/`-v` and non-ASCII arguments reaching an auto-started server, silent or bad connections, many concurrent clients, concurrent server start, piped clients and attach, dying servers, `-D` servers staying, label checks, refusing foreign pipes, Node with piped stdio, the TTY queue limit, a busy server, removing empty logs |
 | `win32-files.sh` | `load-buffer`/`save-buffer`/`show-buffer`/`source-file` with files, `-` and pipes, `source -n`, non-ASCII paths, binary output (no CR), relative, `~`, MSYS style and `\\?\` paths (also for `-f`), `/dev/null`, wildcards, `source-file -q`, configuration files and prompt history in the home directory |
 | `win32-jobs.sh` | `run-shell`, `if-shell` with cmd.exe/Git Bash/PowerShell, `#()`, `pipe-pane`, `copy-pipe`, shell and argument vector quoting, `.cmd` shims, exit status mapping, `tmux -c`, UTF-8 job output, servers started by a job |
