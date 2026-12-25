@@ -201,8 +201,9 @@ shells that report their directory; see Pane Command And Path.
   wait for answers, and a late one is not typed into the pane.
 - The built-in capability table includes `Ms` (OSC 52), so
   `set-clipboard on` sends copies to the terminal with OSC 52; `Ss`/`Se`
-  (cursor style) and `Cs`/`Cr` (cursor colour); `kmous`, so `mouse on`
-  enables mouse reporting; and `Hls` (OSC 8 hyperlinks with `id=`).
+  (cursor style) and `Cs`/`Cr` (cursor colour); `kmous`, so `mouse`, which
+  is on by default, enables mouse reporting; and `Hls` (OSC 8 hyperlinks
+  with `id=`).
 - **Regular expressions** (`#{s/...}`, `#{m/r:...}`, copy mode search) use
   a vendored copy of musl's POSIX regex engine (TRE) working on UTF-8 code
   points: alternation, groups, intervals, anchors, character classes and

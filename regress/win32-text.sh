@@ -384,17 +384,24 @@ for f in clipboard ccolour cstyle focus title sync; do
 	esac
 done
 
-check "outer mouse off before" "0" \
-	"$($OUTER display -p -to '#{mouse_any_flag}' | tr -d '\r')"
+# outer_mouse $expected $name: wait until the client has turned mouse and SGR
+# mouse reporting on (11) or off (00).
+outer_mouse() {
+	n=0
+	while [ $n -lt 50 ]; do
+		m=$($OUTER display -p -to '#{mouse_any_flag}#{mouse_sgr_flag}' |
+		    tr -d '\r')
+		[ "$m" = "$1" ] && break
+		sleep 0.1
+		n=$((n + 1))
+	done
+	check "$2" "$1" "$m"
+}
+outer_mouse 11 "mouse is on by default"
+$INNER set -g mouse off
+outer_mouse 00 "mouse off disables mouse reporting"
 $INNER set -g mouse on
-n=0
-while [ $n -lt 50 ]; do
-	m=$($OUTER display -p -to '#{mouse_any_flag}#{mouse_sgr_flag}' | tr -d '\r')
-	[ "$m" = "11" ] && break
-	sleep 0.1
-	n=$((n + 1))
-done
-check "mouse on enables SGR mouse reporting" "11" "$m"
+outer_mouse 11 "mouse on enables SGR mouse reporting"
 $INNER set -g mouse off
 
 # Extended (CSI u) keys from the terminal with code points outside the BMP.

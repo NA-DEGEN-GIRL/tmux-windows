@@ -137,7 +137,7 @@ unc) printf '\033]9;9;\\\\server\\share\\dir\033\\' ;;
 esac
 EOF
 $TMUX send-keys -t info:0 "sh '$OUT/osc.sh' drive" Enter
-expect 10 info:0 '#{s|^file://[^/]*||:pane_path}' \
+expect 10 info:0 '#{s|^file#://[^/]*||:pane_path}' \
     '/C:/Program%20Files/%ED%95%9C%EA%B8%80' "OSC 9;9 with a drive"
 $TMUX send-keys -t info:0 "sh '$OUT/osc.sh' unc" Enter
 expect 10 info:0 '#{pane_path}' 'file://server/share/dir' \
