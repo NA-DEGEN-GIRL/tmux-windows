@@ -346,7 +346,9 @@ fail:
 			layout_close_pane(new_wp);
 		window_remove_pane(wp->window, new_wp);
 	}
-	window_pop_zoom(w);
+	/* With -Z this would zoom the pane that was split instead. */
+	if (restore_zoom)
+		window_pop_zoom(w);
 	if (sc.argv != NULL)
 		cmd_free_argv(sc.argc, sc.argv);
 	environ_free(sc.environ);
