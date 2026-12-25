@@ -1,11 +1,11 @@
 #!/bin/sh
 
-# Windows popups (PTY jobs on a pseudo console): display-popup -E closes
-# when its command exits, repeated popups do not leak console hosts,
-# Ctrl-C reaches the popup's command, popups are resized with the client, a
-# program that does not exist is only an error and the popup menu. A client
-# of the inner server under test runs in a pane of an outer server, whose
-# capture-pane shows what the client drew.
+# Popups on Windows (modal floating panes, each on its own pseudo console):
+# display-popup -E closes when its command exits, repeated popups do not leak
+# console hosts, Ctrl-C reaches the popup's command, popups are resized with
+# the client, a program that does not exist is only an error, pasting, exit
+# statuses and display-popup -C. A client of the inner server under test runs
+# in a pane of an outer server, whose capture-pane shows what the client drew.
 # Must be run on Windows (Git Bash).
 
 CMD_EXE=$(cygpath -w "$(command -v cmd.exe)")
@@ -122,45 +122,54 @@ wait_for border 0 20 >/dev/null
 R=$(timeout 30 $IN display-popup -E no-such-program-xyz a 2>&1 </dev/null)
 RC=$?
 case "$RC $R" in
-"1 failed to run command: no-such-program-xyz a"*)
+"1 create pane failed: create process failed: no-such-program-xyz: "*)
 	pass "popup with a program that does not exist" ;;
 *)
 	fail "popup with a program that does not exist: exit $RC, $R" ;;
 esac
 
-# 5. The menu of a popup, opened with the right mouse button on its border.
-# Pasting must do nothing if the program has exited, and a popup turned into
-# a pane keeps its program.
-$IN set -g mouse on
-$IN set-buffer popup-paste
-menu() {
-	R=$($OUTER capture-pane -p -t o | tr -d '\r' | grep -n '┌' |
-	    head -1 | cut -d: -f1)
-	$OUTER send-keys -t o -l "$(printf '\033[<2;15;%dM' "$R")"
-	R=$(wait_for "\$OUTER capture-pane -p -t o | grep -c 'Fill Space'" 1 20)
-	[ "$R" = 1 ] || fail "popup menu did not open"
+# 5. Pasting into a popup: only an error if the program has exited, when the
+# popup is still there and Escape closes it. A program that is running gets
+# the text and display-popup -C ends it.
+panes() {
+	$IN list-panes -t s | wc -l
 }
+$IN set-buffer 'set /a 6*7'
 $IN bind -n F6 display-popup -x 5 -y 20 -w 40 -h 10 "echo popup-gone"
 $OUTER send-keys -t o F6
 wait_for "\$OUTER capture-pane -p -t o | grep -c popup-gone" 1 20 >/dev/null
-wait_for conhosts "$BASE" 20 >/dev/null
-menu
-$OUTER send-keys -t o p
-sleep 1
+wait_for "\$IN display -p -t s '#{pane_dead}' | tr -d '\r'" 1 20 >/dev/null
+R=$($IN paste-buffer -t s 2>&1 | tr -d '\r')
+R="$R, $(border) lines"
 $OUTER send-keys -t o Escape
-R=$(wait_for border 0 20)
-[ "$R" = 0 ] && pass "paste into a popup that has exited" ||
-	fail "paste into a popup that has exited: $($IN ls 2>&1)"
+R="$R, $(wait_for border 0 20) lines, $(wait_for panes 1 20) panes"
+[ "$R" = "target pane has exited, 8 lines, 0 lines, 1 panes" ] &&
+	pass "paste into a popup that has exited" ||
+	fail "paste into a popup that has exited: $R"
 $IN bind -n F5 display-popup -E -x 5 -y 20 -w 40 -h 10 "$CMD_EXE"
 $OUTER send-keys -t o F5
 wait_for "\$OUTER capture-pane -p -t o | grep -c '│Microsoft'" 1 20 >/dev/null
-menu
-$OUTER send-keys -t o v
-R=$(wait_for "\$IN list-panes -t s | wc -l" 2 20)
-$IN send-keys -t s:.1 'set /a 6*7' Enter
-R="$R $(wait_for "\$IN capture-pane -p -t s:.1 | grep -c '^42'" 1 20)"
-[ "$R" = "2 1" ] && pass "popup turned into a pane" ||
-	fail "popup turned into a pane: $R"
+$IN paste-buffer -t s
+$OUTER send-keys -t o Enter
+R=$(wait_for "\$OUTER capture-pane -p -t o | grep -c '│42'" 1 20)
+[ "$R" = 1 ] && pass "paste into a popup" || fail "paste into a popup: $R"
+PID=$($IN display -p -t s '#{pane_pid}' | tr -d '\r')
+$IN display-popup -C
+running() {
+	ps "@(Get-Process -Id $PID -ErrorAction SilentlyContinue).Count"
+}
+R="$(wait_for border 0 20) lines, $(wait_for running 0 20) running"
+[ "$R" = "0 lines, 0 running" ] && pass "display-popup -C ends the program" ||
+	fail "display-popup -C ends the program ($PID): $R"
+
+# 6. display-popup and split-window -W wait and exit with the status of the
+# program.
+timeout 60 $IN display-popup -E "exit 3" </dev/null
+R=$?
+timeout 60 $IN split-window -W -t s "exit 5" </dev/null
+R="$R $?"
+[ "$R" = "3 5" ] && pass "exit status of a popup and a pane" ||
+	fail "exit status of a popup and a pane: $R not 3 5"
 
 R=$($IN list-clients 2>&1 | wc -l)
 [ "$R" = 1 ] || fail "$R inner clients at the end"

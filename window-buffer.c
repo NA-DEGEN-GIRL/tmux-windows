@@ -1,4 +1,4 @@
-/* $OpenBSD$ */
+/* $OpenBSD: window-buffer.c,v 1.55 2026/12/08 12:46:09 nicm Exp $ */
 
 /*
  * Copyright (c) 2017 Nicholas Marriott <nicholas.marriott@gmail.com>
@@ -30,7 +30,8 @@
 #include "tmux.h"
 
 static struct screen	*window_buffer_init(struct window_mode_entry *,
-			     struct cmd_find_state *, struct args *);
+			     struct cmdq_item *, struct cmd_find_state *,
+			     struct args *);
 static void		 window_buffer_free(struct window_mode_entry *);
 static void		 window_buffer_resize(struct window_mode_entry *, u_int,
 			     u_int);
@@ -161,6 +162,7 @@ window_buffer_build(void *modedata, struct sort_criteria *sort_crit,
 		paste_buffer_data(l[i], &item->size);
 		item->order = paste_buffer_order(l[i]);
 	}
+	free(l);
 
 	if (cmd_find_valid_state(&data->fs)) {
 		s = data->fs.s;
@@ -364,7 +366,8 @@ window_buffer_help(u_int *width, const char **item)
 }
 
 static struct screen *
-window_buffer_init(struct window_mode_entry *wme, struct cmd_find_state *fs,
+window_buffer_init(struct window_mode_entry *wme,
+    __unused struct cmdq_item *item, struct cmd_find_state *fs,
     struct args *args)
 {
 	struct window_pane		*wp = wme->wp;
@@ -477,7 +480,7 @@ window_buffer_do_paste(void *modedata, void *itemdata, struct client *c,
 	struct window_buffer_itemdata	*item = itemdata;
 
 	if (paste_get_name(item->name) != NULL)
-		mode_tree_run_command(c, NULL, data->command, item->name);
+		mode_tree_run_command(c, NULL, data->command, item->name, NULL);
 }
 
 static void
@@ -525,6 +528,8 @@ window_buffer_draw_waiting(struct window_buffer_modedata *data)
 	screen_write_start(&ctx, s);
 	screen_write_cursormove(&ctx, x, y, 0);
 	screen_write_box(&ctx, box_w, box_h, BOX_LINES_DEFAULT, &gc, NULL);
+	screen_write_cursormove(&ctx, x + 1, y + 1, 0);
+	screen_write_clearcharacter(&ctx, box_w - 2, gc.bg);
 	screen_write_cursormove(&ctx, text_x, y + 1, 0);
 	screen_write_nputs(&ctx, box_w - 2, &gc, "%s", text);
 	screen_write_stop(&ctx);
@@ -565,9 +570,7 @@ window_buffer_edit_close_cb(char *buf, size_t len, void *arg)
 	}
 
 	oldbuf = paste_buffer_data(pb, &oldlen);
-	if (oldlen != '\0' &&
-	    oldbuf[oldlen - 1] != '\n' &&
-	    buf[len - 1] == '\n')
+	if (oldlen != 0 && oldbuf[oldlen - 1] != '\n' && buf[len - 1] == '\n')
 		len--;
 	if (len != 0)
 		paste_replace(pb, buf, len);
@@ -606,7 +609,8 @@ window_buffer_start_edit(struct window_buffer_modedata *data,
 	ed->name = xstrdup(paste_buffer_name(pb));
 	ed->pb = pb;
 
-	ed->editor = spawn_editor(c, buf, len, window_buffer_edit_close_cb, ed);
+	ed->editor = spawn_editor(c, buf, len, NULL,
+	    window_buffer_edit_close_cb, ed);
 	if (ed->editor == NULL)
 		window_buffer_finish_edit(ed);
 	else {

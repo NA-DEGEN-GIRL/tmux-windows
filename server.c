@@ -1,4 +1,4 @@
-/* $OpenBSD$ */
+/* $OpenBSD: server.c,v 1.221 2026/12/22 08:55:21 nicm Exp $ */
 
 /*
  * Copyright (c) 2007 Nicholas Marriott <nicholas.marriott@gmail.com>
@@ -54,7 +54,8 @@ static int		 server_fd = -1;
 static uint64_t		 server_client_flags;
 static int		 server_exit;
 static struct event	 server_ev_accept;
-static struct event	 server_ev_tidy;
+static struct event	 server_ev_idle;
+static struct event	 server_ev_visibility;
 
 #ifdef _WIN32
 /*
@@ -265,13 +266,16 @@ server_accept_authenticated(int fd, int is_tty, const char *token)
 		return;
 	}
 
+	c = server_client_create(fd);
+	if (c == NULL)
+		return;
 	if (server_first_deadline != 0) {
 		server_first_deadline = 0;
 		evtimer_del(&server_ev_first);
 	}
-	c = server_client_create(fd);
 	if (!server_acl_join(c)) {
 		c->exit_message = xstrdup("access not allowed");
+		c->retval = 1;
 		c->flags |= CLIENT_EXIT;
 	}
 }
@@ -283,6 +287,11 @@ static u_int		 message_next;
 struct message_list	 message_log;
 
 time_t			 current_time;
+static time_t		 last_hour_time;
+int			 server_busy;
+
+#define SERVER_IDLE_DELAY 1000
+#define SERVER_IDLE_NEXT 100
 
 static int	server_loop(void);
 static void	server_send_exit(void);
@@ -374,6 +383,7 @@ server_create_socket(uint64_t flags, char **cause)
 		mask = umask(S_IXUSR|S_IRWXG|S_IRWXO);
 	if (bind(fd, (struct sockaddr *)&sa, sizeof sa) == -1) {
 		saved_errno = errno;
+		umask(mask);
 		close(fd);
 		errno = saved_errno;
 		goto fail;
@@ -399,22 +409,53 @@ fail:
 #endif
 }
 
-/* Tidy up every hour. */
+/* Run once an hour when the server is idle. */
 static void
-server_tidy_event(__unused int fd, __unused short events, __unused void *data)
+server_each_hour(void)
 {
-    struct timeval	tv = { .tv_sec = 3600 };
-    uint64_t		t = get_timer();
+	uint64_t	t = get_timer();
 
-    format_tidy_jobs();
-
+	format_tidy_jobs();
 #ifdef HAVE_MALLOC_TRIM
-    malloc_trim(0);
+	malloc_trim(0);
 #endif
+	last_hour_time = time(NULL);
 
-    log_debug("%s: took %llu milliseconds", __func__,
-        (unsigned long long)(get_timer() - t));
-    evtimer_add(&server_ev_tidy, &tv);
+	t = get_timer() - t;
+	log_debug("%s: %llu milliseconds", __func__, (unsigned long long)t);
+}
+
+/* Wait for the server to be idle. */
+static void
+server_idle_start(u_int ms)
+{
+	struct timeval	tv;
+
+	tv.tv_sec = ms / 1000;
+	tv.tv_usec = (ms % 1000) * 1000;
+	evtimer_add(&server_ev_idle, &tv);
+}
+
+/* Do anything that needs to happen when idle. */
+static void
+server_idle_event(__unused int fd, __unused short events, __unused void *data)
+{
+	if (server_busy)
+		return;
+
+	if (grid_needs_compact())
+		grid_compact();
+	if (time(NULL) - last_hour_time >= 3600)
+		server_each_hour();
+	if (grid_needs_compact())
+		server_idle_start(SERVER_IDLE_NEXT);
+}
+
+/* Wake up server loop after visibility changes. */
+static void
+server_visibility_event(__unused int fd, __unused short events,
+    __unused void *data)
+{
 }
 
 /* Fork new server. */
@@ -428,7 +469,6 @@ server_start(struct tmuxproc *client, uint64_t flags, struct event_base *base,
 #endif
 	struct client	*c = NULL;
 	char		*cause = NULL;
-	struct timeval	 tv = { .tv_sec = 3600 };
 #ifdef _WIN32
 	struct timeval	 first_tv = { .tv_sec = SERVER_FIRST_CLIENT };
 	const char	*home;
@@ -483,8 +523,14 @@ server_start(struct tmuxproc *client, uint64_t flags, struct event_base *base,
 	TAILQ_INIT(&clients);
 	RB_INIT(&sessions);
 	key_bindings_init();
+	control_build_events();
+	hooks_build_events();
 	TAILQ_INIT(&message_log);
 	gettimeofday(&start_time, NULL);
+
+#ifdef HAVE_KEYCTL
+	fork_session_keyring();
+#endif
 
 #ifdef HAVE_SYSTEMD
 	server_fd = systemd_create_socket(flags, &cause);
@@ -516,15 +562,19 @@ server_start(struct tmuxproc *client, uint64_t flags, struct event_base *base,
 	if (cause != NULL) {
 		if (c != NULL) {
 			c->exit_message = cause;
+			c->retval = 1;
 			c->flags |= CLIENT_EXIT;
 		} else {
 			fprintf(stderr, "%s\n", cause);
 			exit(1);
 		}
 	}
+	if ((~flags & CLIENT_NOFORK) && c == NULL)
+		exit(1);
 
-	evtimer_set(&server_ev_tidy, server_tidy_event, NULL);
-	evtimer_add(&server_ev_tidy, &tv);
+	last_hour_time = start_time.tv_sec;
+	evtimer_set(&server_ev_idle, server_idle_event, NULL);
+	evtimer_set(&server_ev_visibility, server_visibility_event, NULL);
 
 	server_acl_init();
 
@@ -576,9 +626,18 @@ server_loop(void)
 			if (c->flags & CLIENT_IDENTIFIED)
 				items += cmdq_next(c);
 		}
+		TAILQ_FOREACH(c, &dead_clients, entry)
+			items += cmdq_next(c);
 	} while (items != 0);
 
-	server_client_loop();
+	if (server_client_loop())
+		event_active(&server_ev_visibility, EV_TIMEOUT, 1);
+
+	if (grid_needs_compact() || current_time - last_hour_time >= 3600) {
+		if (server_busy || !evtimer_pending(&server_ev_idle, NULL))
+			server_idle_start(SERVER_IDLE_DELAY);
+	}
+	server_busy = 0;
 
 	if (!options_get_number(global_options, "exit-empty") && !server_exit)
 		return (0);
@@ -744,8 +803,11 @@ server_accept(int fd, short events, __unused void *data)
 		return;
 	}
 	c = server_client_create(newfd);
+	if (c == NULL)
+		return;
 	if (!server_acl_join(c)) {
 		c->exit_message = xstrdup("access not allowed");
+		c->retval = 1;
 		c->flags |= CLIENT_EXIT;
 	}
 #endif
@@ -797,6 +859,10 @@ server_signal(int sig)
 		break;
 #ifndef _WIN32
 	case SIGUSR1:
+#ifdef HAVE_SYSTEMD
+		if (systemd_activated())
+			break;
+#endif
 		event_del(&server_ev_accept);
 		fd = server_create_socket(server_client_flags, NULL);
 		if (fd != -1) {
@@ -859,7 +925,6 @@ server_child_exited(pid_t pid, int status)
 				log_debug("%%%u exited", wp->id);
 				wp->flags |= PANE_EXITED;
 
-				window_pane_wait_finish(wp);
 				spawn_editor_finish(wp);
 
 				if (window_pane_destroy_ready(wp))

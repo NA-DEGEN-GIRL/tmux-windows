@@ -97,7 +97,7 @@ timeout (`TMUX_TEST_TIMEOUT`, default 600 s); exit 77 means skipped:
 - `win32-files.sh` — client file I/O (`load-buffer`, `save-buffer`, `source-file`, `source -n`, `-`), forms of path, wildcards, home directory
 - `win32-jobs.sh` — run-shell/if-shell/#()/pipe-pane/copy-pipe, shell quoting, exit status, UTF-8 output
 - `win32-process.sh` — pane processes: last output, Ctrl-C, environment, cwd, process tree kills
-- `win32-popup.sh` — display-popup close, Ctrl-C, resize, a missing program and the popup menu
+- `win32-popup.sh` — display-popup close, Ctrl-C, resize, a missing program, pasting and exit statuses
 - `win32-text.sh` — strftime, regex, fnmatch, widths, terminal features, OSC 52, buffer editor
 - `win32-unicode.sh` — Korean/UTF-8 arguments, names, paths and input (8 tests)
 - `win32-pane-info.sh` — pane_current_command/path and automatic-rename

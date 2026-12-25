@@ -1,4 +1,4 @@
-/* $OpenBSD$ */
+/* $OpenBSD: cmd-find.c,v 1.91 2026/12/22 12:43:25 nicm Exp $ */
 
 /*
  * Copyright (c) 2015 Nicholas Marriott <nicholas.marriott@gmail.com>
@@ -58,6 +58,7 @@ static const char *cmd_find_window_table[][2] = {
 	{ "{end}", "$" },
 	{ "{next}", "+" },
 	{ "{previous}", "-" },
+	{ "{current}", "@" },
 	{ NULL, NULL }
 };
 static const char *cmd_find_pane_table[][2] = {
@@ -333,8 +334,11 @@ cmd_find_get_window(struct cmd_find_state *fs, const char *window, int only)
 {
 	log_debug("%s: %s", __func__, window);
 
-	/* Check for window ids starting with @. */
-	if (*window == '@') {
+	/*
+	 * Check for window ids starting with @. A bare @ is the current window
+	 * token, which is handled later.
+	 */
+	if (window[0] == '@' && window[1] != '\0') {
 		fs->w = window_find_by_id_str(window);
 		if (fs->w == NULL)
 			return (-1);
@@ -361,6 +365,24 @@ cmd_find_get_window(struct cmd_find_state *fs, const char *window, int only)
 }
 
 /*
+ * Match window name: type 0 is an exact match, 1 the start of the name, 2 a
+ * pattern.
+ */
+static int
+cmd_find_window_match(struct winlink *wl, const char *window, int type)
+{
+	const char	*name = wl->window->name;
+
+	switch (type) {
+	case 0:
+		return (strcmp(window, name) == 0);
+	case 1:
+		return (strncmp(window, name, strlen(window)) == 0);
+	}
+	return (fnmatch(window, name, 0) == 0);
+}
+
+/*
  * Find window from string, assuming it is in given session. Needs s, fills in
  * wl and w.
  */
@@ -369,7 +391,7 @@ cmd_find_get_window_with_session(struct cmd_find_state *fs, const char *window)
 {
 	struct winlink	*wl;
 	const char	*errstr;
-	int		 idx, n, exact;
+	int		 idx, n, exact, type;
 	struct session	*s;
 
 	log_debug("%s: %s", __func__, window);
@@ -382,6 +404,15 @@ cmd_find_get_window_with_session(struct cmd_find_state *fs, const char *window)
 	fs->wl = fs->s->curw;
 	fs->w = fs->wl->window;
 
+	/*
+	 * A bare @ is the current window, which is already the default. This
+	 * must come before the window id check.
+	 */
+	if (!exact && strcmp(window, "@") == 0) {
+		fs->idx = fs->wl->idx;
+		return (0);
+	}
+
 	/* Check for window ids starting with @. */
 	if (*window == '@') {
 		fs->w = window_find_by_id_str(window);
@@ -392,9 +423,11 @@ cmd_find_get_window_with_session(struct cmd_find_state *fs, const char *window)
 
 	/* Try as an offset. */
 	if (!exact && (window[0] == '+' || window[0] == '-')) {
-		if (window[1] != '\0')
-			n = strtonum(window + 1, 1, INT_MAX, NULL);
-		else
+		if (window[1] != '\0') {
+			n = strtonum(window + 1, 1, INT_MAX, &errstr);
+			if (errstr != NULL)
+				return (-1);
+		} else
 			n = 1;
 		s = fs->s;
 		if (fs->flags & CMD_FIND_WINDOW_INDEX) {
@@ -463,53 +496,43 @@ cmd_find_get_window_with_session(struct cmd_find_state *fs, const char *window)
 		}
 	}
 
-	/* Look for exact matches, error if more than one. */
-	fs->wl = NULL;
-	RB_FOREACH(wl, winlinks, &fs->s->windows) {
-		if (strcmp(window, wl->window->name) == 0) {
+	/*
+	 * Look for exact matches, then the start of a window name, then pattern
+	 * matches. Error if more than one unless asked to pick the best.
+	 */
+	for (type = 0; type < 3; type++) {
+		if (type != 0 && exact)
+			break;
+		fs->wl = NULL;
+		RB_FOREACH(wl, winlinks, &fs->s->windows) {
+			if (!cmd_find_window_match(wl, window, type))
+				continue;
 			if (fs->wl != NULL)
-				return (-1);
+				break;
 			fs->wl = wl;
 		}
-	}
-	if (fs->wl != NULL) {
-		fs->idx = fs->wl->idx;
-		fs->w = fs->wl->window;
-		return (0);
-	}
-
-	/* Stop now if exact only. */
-	if (exact)
-		return (-1);
-
-	/* Try as the start of a window name, error if multiple. */
-	fs->wl = NULL;
-	RB_FOREACH(wl, winlinks, &fs->s->windows) {
-		if (strncmp(window, wl->window->name, strlen(window)) == 0) {
-			if (fs->wl != NULL)
+		if (wl != NULL) {
+			if (~fs->flags & CMD_FIND_BEST_WINDOW)
 				return (-1);
-			fs->wl = wl;
-		}
-	}
-	if (fs->wl != NULL) {
-		fs->idx = fs->wl->idx;
-		fs->w = fs->wl->window;
-		return (0);
-	}
 
-	/* Now look for pattern matches, again error if multiple. */
-	fs->wl = NULL;
-	RB_FOREACH(wl, winlinks, &fs->s->windows) {
-		if (fnmatch(window, wl->window->name, 0) == 0) {
-			if (fs->wl != NULL)
-				return (-1);
-			fs->wl = wl;
+			/* Current, then last used, then lowest index. */
+			if (cmd_find_window_match(fs->s->curw, window, type))
+				fs->wl = fs->s->curw;
+			else {
+				TAILQ_FOREACH(wl, &fs->s->lastw, sentry) {
+					if (cmd_find_window_match(wl, window,
+					    type)) {
+						fs->wl = wl;
+						break;
+					}
+				}
+			}
 		}
-	}
-	if (fs->wl != NULL) {
-		fs->idx = fs->wl->idx;
-		fs->w = fs->wl->window;
-		return (0);
+		if (fs->wl != NULL) {
+			fs->idx = fs->wl->idx;
+			fs->w = fs->wl->window;
+			return (0);
+		}
 	}
 
 	return (-1);
@@ -630,9 +653,11 @@ cmd_find_get_pane_with_window(struct cmd_find_state *fs, const char *pane)
 
 	/* Try as an offset. */
 	if (pane[0] == '+' || pane[0] == '-') {
-		if (pane[1] != '\0')
-			n = strtonum(pane + 1, 1, INT_MAX, NULL);
-		else
+		if (pane[1] != '\0') {
+			n = strtonum(pane + 1, 1, INT_MAX, &errstr);
+			if (errstr != NULL)
+				return (-1);
+		} else
 			n = 1;
 		wp = fs->w->active;
 		if (pane[0] == '+')
@@ -888,7 +913,7 @@ cmd_find_from_client(struct cmd_find_state *fs, struct client *c, int flags)
 	if (c->session != NULL) {
 		cmd_find_clear_state(fs, flags);
 
-		fs->wp = server_client_get_pane(c);
+		fs->wp = c->session->curw->window->active;
 		if (fs->wp == NULL) {
 			cmd_find_from_session(fs, c->session, flags);
 			return (0);
@@ -933,6 +958,18 @@ cmd_find_from_client(struct cmd_find_state *fs, struct client *c, int flags)
 unknown_pane:
 	/* We can't find the pane so need to guess. */
 	return (cmd_find_from_nothing(fs, flags));
+}
+
+/* Skip prefix if the string starts with it. */
+static int
+cmd_find_skip_prefix(const char **s, const char *prefix)
+{
+	size_t	len = strlen(prefix);
+
+	if (*s == NULL || strncmp(*s, prefix, len) != 0)
+		return (0);
+	*s += len;
+	return (1);
 }
 
 /*
@@ -1019,6 +1056,7 @@ cmd_find_target(struct cmd_find_state *fs, struct cmdq_item *item,
 			cmdq_error(item, "no current client");
 			goto error;
 		}
+		fs->s = c->session;
 		fs->wl = c->session->curw;
 		fs->wp = c->session->curw->window->active;
 		fs->w = c->session->curw->window;
@@ -1116,15 +1154,17 @@ cmd_find_target(struct cmd_find_state *fs, struct cmdq_item *item,
 		}
 	}
 
-	/* Set exact match flags. */
-	if (session != NULL && *session == '=') {
-		session++;
+	/* Set best and exact match flags. */
+	if (cmd_find_skip_prefix(&session, "=") ||
+	    cmd_find_skip_prefix(&session, "{exact}"))
 		fs->flags |= CMD_FIND_EXACT_SESSION;
+	if (cmd_find_skip_prefix(&window, "{best}")) {
+		fs->flags |= CMD_FIND_BEST_WINDOW;
+		window_only = 1;
 	}
-	if (window != NULL && *window == '=') {
-		window++;
+	if (cmd_find_skip_prefix(&window, "=") ||
+	    cmd_find_skip_prefix(&window, "{exact}"))
 		fs->flags |= CMD_FIND_EXACT_WINDOW;
-	}
 
 	/* Empty is the same as NULL. */
 	if (session != NULL && *session == '\0')

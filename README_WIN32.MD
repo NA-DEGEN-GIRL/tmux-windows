@@ -39,12 +39,14 @@ Most items below have a regression test (see Regression Tests).
 ### Jobs and shells
 
 - **Jobs**: `run-shell` (and `-b`), `if-shell`, `#()` in formats,
-  `pipe-pane` (`-I` and `-O`, with end of file when the pipe is closed),
-  `copy-pipe` and popups (`display-popup`, `-E` closes when the command
-  exits) work and no longer crash the server. A job's standard handles are
-  anonymous pipes bridged to a socket pair by threads, and jobs are started
-  on a thread so a slow `CreateProcess` does not stall the event loop.
-  `run-shell` output is split on CRLF, so lines have no stray `\r`.
+  `pipe-pane` (`-I` and `-O`, with end of file when the pipe is closed) and
+  `copy-pipe` work and no longer crash the server. A job's standard handles
+  are anonymous pipes bridged to a socket pair by threads, and jobs are
+  started on a thread so a slow `CreateProcess` does not stall the event
+  loop. `run-shell` output is split on CRLF, so lines have no stray `\r`.
+- **Popups**: `display-popup` makes a modal floating pane, so what is said
+  about panes here is true of popups too. The command waits for the popup
+  and exits with the status of its program, as `split-window -W` does.
 - **default-shell** may be `cmd.exe`, Git Bash (`bin\bash.exe` or
   `usr\bin\bash.exe`), `pwsh.exe`, `powershell.exe` or another shell, given
   as a Windows path to an existing program. cmd.exe gets
@@ -374,21 +376,22 @@ $ExecutionContext.InvokeCommand.LocationChangedAction = {
 | `server.c` | `win32_ipc_create_server()`; asynchronous authentication with a deadline and a bound on pending connections; bounded pending TTY queue; `exit-empty` for auto-started servers |
 | `server-client.c` | tty channel matching; `MSG_RESIZE`; nested client check by pane ancestry; "not a terminal" for clients without a console |
 | `spawn.c` | Panes through `win32_spawn` and ConPTY; one argument is a shell command, more are run directly; undoing what was done if the program does not start |
-| `job.c` | Jobs through `win32_process_spawn()` (pipes bridged to sockets) and ConPTY for PTY jobs (popups) |
+| `job.c` | Jobs through `win32_process_spawn()` (pipes bridged to sockets) |
 | `file.c` | Client file I/O through reader threads and synchronous writes; UTF-8 paths; binary mode |
 | `cmd-source-file.c` | Wildcards through `win32_glob()` |
 | `proc.c` | Signal pipe integration; `closesocket` |
 | `names.c`, `osdep-windows.c` | Foreground process and working directory from the pseudoconsole; shared `automatic-rename` timer; Windows command lines in `parse_window_name` |
 | `compat/imsg-buffer.c` | Gathered `WSASend` that drains only what was sent; `WSAGetLastError()` for Winsock errors |
 | `tty.c`, `tty-term.c`, `tty-features.c` | Built-in capabilities; `fnmatch` for `terminal-features`; features from `WT_SESSION`/`TERM_PROGRAM`; the client owns its console modes |
-| `utf8.c`, `compat.h`, `tmux.h`, `input-keys.c`, `key-string.c` | 32-bit `utf8_wchar` and tmux's own UTF-8 decoder and encoder |
+| `utf8.c` | tmux's own UTF-8 decoder and encoder |
+| `tmux.h`, `input-keys.c` | Key codes whose types fit in the 32-bit enumerations of MSVC |
 | `cmd-parse.y` | CRLF line endings and a UTF-8 byte order mark |
 | `control.c` | Control mode over the tty channel; CR before LF dropped |
 | `cmd-run-shell.c`, `cmd-pipe-pane.c` | CRLF output lines; pipe-pane standard handles for `-I`/`-O` |
 | `window.c`, `server-fn.c` | Wait for pane output end of file before destroying a pane; ConPTY cleanup |
 | `screen.c` | `screen_resize_console()`: resize a pane like its pseudo console, so that no lines are lost |
 | `environ.c` | Case-insensitive variable names |
-| `regsub.c` | Anchored and empty matches |
+| `regsub.c` | Steps over whole UTF-8 characters |
 
 ### Minor Changes (conditional includes and guards)
 
@@ -459,8 +462,8 @@ CI runs `ctest -L unit`, which selects all three.
 | `win32-ipc.sh` | `-f`/`-v` and non-ASCII arguments reaching an auto-started server, silent or bad connections, many concurrent clients, concurrent server start, piped clients and attach, dying servers, `-D` servers staying, label checks, refusing foreign pipes, Node with piped stdio, the TTY queue limit, a busy server, removing empty logs |
 | `win32-files.sh` | `load-buffer`/`save-buffer`/`show-buffer`/`source-file` with files, `-` and pipes, `source -n`, non-ASCII paths, binary output (no CR), relative, `~`, MSYS style and `\\?\` paths (also for `-f`), `/dev/null`, wildcards, `source-file -q`, configuration files and prompt history in the home directory |
 | `win32-jobs.sh` | `run-shell`, `if-shell` with cmd.exe/Git Bash/PowerShell, `#()`, `pipe-pane`, `copy-pipe`, shell and argument vector quoting, `.cmd` shims, exit status mapping, `tmux -c`, UTF-8 job output, servers started by a job |
-| `win32-process.sh` | Last output and status of exiting panes, Ctrl-C, environment and working directory, handle inheritance, many sequential and concurrent children, idle CPU, process tree kills, `kill-session` time, servers started from a pane |
-| `win32-popup.sh` | `display-popup -E` closing, no leaked console hosts, Ctrl-C and resize in popups, a popup with a program that does not exist, the popup menu (pasting, turning the popup into a pane) |
+| `win32-process.sh` | Last output and status of exiting panes, Ctrl-C (also for a client that is waiting), environment and working directory, handle inheritance, many sequential and concurrent children, idle CPU, process tree kills, `kill-session` time, servers started from a pane |
+| `win32-popup.sh` | `display-popup -E` closing, no leaked console hosts, Ctrl-C and resize in popups, a popup with a program that does not exist, pasting, `display-popup -C`, exit statuses of popups and `split-window -W` |
 | `win32-text.sh` | strftime, regex, fnmatch, widths, copy mode search, non-ASCII `send-keys`, and through a nested client: terminal features, mouse, cursor style and colour, OSC 52, the buffer editor |
 | `win32-unicode.sh` (8 tests) | Korean option values, names, `send-keys -l` (also outside the BMP), `-e`, `-c`, a non-ANSI install directory, and (with `mt.exe`) a copy of `tmux.exe` without the UTF-8 code page |
 | `win32-pane-info.sh` | `pane_current_command`, `automatic-rename` and `pane_current_path` for Git Bash, cmd.exe and PowerShell, background commands, programs with shells of their own, Windows command line names |
@@ -575,6 +578,10 @@ directory in `%PATH%` or run `.\install-user.ps1`.
 `tmux -V` reports the version in `configure.ac` with a `-win32` suffix, or
 `-DTMUX_VERSION=...` when given (release tags set it).
 
+`-DTMUX_ENABLE_IMAGES=ON` builds in upstream's support for SIXEL and Kitty
+images, for which vcpkg installs zlib and libpng as well. It is off by
+default.
+
 `cmd-parse.c` is generated from `cmd-parse.y` by `win32/cmd-parse.cmake`.
 With `win_bison` ([WinFlexBison](https://github.com/lexxmark/winflexbison))
 or `bison` on `PATH` it is generated into the build directory; otherwise the
@@ -610,7 +617,7 @@ too):
 Each line has microsecond-precision timestamps (`epoch.usec`) for profiling:
 
 ```
-1771885428.291080 client started (43248): version next-3.7-win32, ...
+1771885428.291080 client started (43248): version next-3.9-win32, ...
 1771885428.295389 connect failed, starting server
 1771885428.512943 add peer ...: connected
 ```

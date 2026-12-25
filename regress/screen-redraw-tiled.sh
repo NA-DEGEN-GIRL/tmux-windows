@@ -1,5 +1,7 @@
 #!/bin/sh
 
+. ./regress-common.inc
+
 # Exercise screen-redraw.c border drawing for non-floating (tiled) panes: the
 # border junctions where panes meet, and pane status lines/titles.
 #
@@ -24,8 +26,8 @@ LC_ALL=C.UTF-8
 export TERM LC_ALL
 
 [ -z "$TEST_TMUX" ] && TEST_TMUX=$(readlink -f ../tmux)
-TMUX="$TEST_TMUX -Ltest -f/dev/null"
-TMUX2="$TEST_TMUX -Ltest2 -f/dev/null"
+TMUX="$TEST_TMUX -LtestA$$ -f/dev/null"
+TMUX2="$TEST_TMUX -LtestB$$ -f/dev/null"
 RESULTS=screen-redraw-results
 
 TMP=$(mktemp)
@@ -38,27 +40,28 @@ fail() {
 }
 
 compare() {
-	sleep 1
-	$TMUX capturep -p >$TMP || exit 1
 	if [ -n "$GENERATE" ]; then
-		cp $TMP "$RESULTS/$1.result" || exit 1
+		sleep 1
+		$TMUX capturep -p >"$TMP" || exit 1
+		cp "$TMP" "$RESULTS/$1.result" || exit 1
 		echo "generated $1"
 	else
-		cmp -s $TMP "$RESULTS/$1.result" || \
-			fail "scene $1 differs from $RESULTS/$1.result"
+		wait_until capture_matches_file "$RESULTS/$1.result" "$TMP" $TMUX capturep -p ||
+		    fail "scene $1 differs from $RESULTS/$1.result"
 	fi
 }
+
+C="sh -c 'exec sleep 1000'"
 
 # Fresh inner window of fixed size, with one command running.
 new_scene() {
 	$TMUX2 selectw -t:0 || exit 1
 	$TMUX2 kill-window -a 2>/dev/null
-	$TMUX2 neww -d "sh -c 'exec sleep 100'" || exit 1
+	$TMUX2 neww -d "$C" || exit 1
 	$TMUX2 selectw -t:\$ || exit 1
 	$TMUX2 resizew -x40 -y14 || exit 1
 }
 
-C="sh -c 'exec sleep 100'"
 
 # Layouts. Each produces one kind of junction. Splits at fixed window size are
 # deterministic.
@@ -94,7 +97,8 @@ layout_tee_down() {		# top/bottom, bottom split: a top tee
 $TMUX kill-server 2>/dev/null
 $TMUX2 kill-server 2>/dev/null
 
-$TMUX2 new -d -x40 -y14 "sh -c 'exec sleep 100'" || exit 1
+# Keep the anchor window alive until cleanup, even on slow test runs.
+$TMUX2 new -d -x40 -y14 'exec cat' || exit 1
 $TMUX2 set -g status off || exit 1
 $TMUX2 set -g window-size manual || exit 1
 $TMUX2 set -g pane-border-format " #{pane_index} " || exit 1
@@ -105,7 +109,7 @@ $TMUX set -g window-size manual || exit 1
 $TMUX set -g default-terminal "tmux-256color" || exit 1
 $TMUX send -l "$TMUX2 attach" || exit 1
 $TMUX send Enter || exit 1
-sleep 1
+wait_for_clients 1 $TMUX2 || fail "inner client did not attach"
 
 # Every junction in every border style. New windows inherit the global option,
 # so set it before building each layout.

@@ -1,5 +1,7 @@
 #!/bin/sh
 
+. ./regress-common.inc
+
 # Exercise screen-redraw.c drawing of floating panes: their borders and titles,
 # clipping at the window edge, and the interaction with the area outside the
 # window (when the window is smaller than the attached client).
@@ -16,8 +18,8 @@ LC_ALL=C.UTF-8
 export TERM LC_ALL
 
 [ -z "$TEST_TMUX" ] && TEST_TMUX=$(readlink -f ../tmux)
-TMUX="$TEST_TMUX -Ltest -f/dev/null"
-TMUX2="$TEST_TMUX -Ltest2 -f/dev/null"
+TMUX="$TEST_TMUX -LtestA$$ -f/dev/null"
+TMUX2="$TEST_TMUX -LtestB$$ -f/dev/null"
 RESULTS=screen-redraw-results
 
 TMP=$(mktemp)
@@ -30,21 +32,34 @@ fail() {
 }
 
 compare() {
-	sleep 1
-	$TMUX capturep -p $2 >$TMP || exit 1
 	if [ -n "$GENERATE" ]; then
-		cp $TMP "$RESULTS/$1.result" || exit 1
+		sleep 1
+		$TMUX capturep -p $2 >"$TMP" || exit 1
+		cp "$TMP" "$RESULTS/$1.result" || exit 1
 		echo "generated $1"
 	else
-		cmp -s $TMP "$RESULTS/$1.result" || \
-			fail "scene $1 differs from $RESULTS/$1.result"
+		wait_until capture_matches_file "$RESULTS/$1.result" "$TMP" $TMUX capturep -p $2 ||
+		    fail "scene $1 differs from $RESULTS/$1.result"
 	fi
+}
+
+wait_for_pids() {
+	for pid in $1; do
+		wait_for_exit "$pid" || fail "timed out waiting for pane $pid to exit"
+	done
 }
 
 # new_scene <width> <height>: fresh inner window of the given window size.
 new_scene() {
-	$TMUX2 neww -d "sh -c 'printf base; exec sleep 100'" || exit 1
-	$TMUX2 selectw -t:\$ || exit 1
+	if [ -n "$window" ]; then
+		pids=$($TMUX2 list-panes -t"$window" -F '#{pane_pid}') || exit 1
+		$TMUX2 killw -t"$window" || exit 1
+		wait_for_pids "$pids"
+	fi
+
+	window=$($TMUX2 neww -dP -F '#{window_id}' \
+	    "sh -c 'printf base; exec sleep 100'") || exit 1
+	$TMUX2 selectw -t"$window" || exit 1
 	$TMUX2 resizew -x$1 -y$2 || exit 1
 }
 
@@ -74,6 +89,7 @@ $TMUX kill-server 2>/dev/null
 $TMUX2 kill-server 2>/dev/null
 
 $TMUX2 new -d -x40 -y12 "sh -c 'printf base; exec sleep 100'" || exit 1
+window=
 $TMUX2 set -g status off || exit 1
 $TMUX2 set -g window-size manual || exit 1
 $TMUX2 set -g pane-border-format " #{pane_title} " || exit 1
@@ -84,7 +100,7 @@ $TMUX set -g window-size manual || exit 1
 $TMUX set -g default-terminal "tmux-256color" || exit 1
 $TMUX send -l "$TMUX2 attach" || exit 1
 $TMUX send Enter || exit 1
-sleep 1
+wait_for_clients 1 $TMUX2 || fail "inner client did not attach"
 
 # Basic floating pane, well inside the window.
 new_scene 40 12
@@ -107,6 +123,12 @@ $TMUX2 new-pane -x28 -y8 -X4 -Y1 -B double \
 	"sh -c 'printf FLOAT; exec sleep 100'" || exit 1
 compare floating-border-double
 
+# Larger floating pane with rounded border lines.
+new_scene 40 12
+$TMUX2 new-pane -x28 -y8 -X4 -Y1 -B rounded \
+	"sh -c 'printf FLOAT; exec sleep 100'" || exit 1
+compare floating-border-rounded
+
 # Floating pane with no border lines: redraw_mark_pane_borders returns early so
 # the float has no border at all, only its (clipped) content over the base pane.
 new_scene 40 12
@@ -124,6 +146,13 @@ compare floating-clip-edge
 new_scene 28 8
 $TMUX2 new-pane -x16 -y5 -X18 -Y4 "sh -c 'printf OUT; exec sleep 100'" || exit 1
 compare floating-outside
+
+# Floating pane whose right border is exactly on the window right edge. The
+# floating pane is clipped so the tiled pane's right border remains unbroken.
+new_scene 28 8
+$TMUX2 respawnp -k "sh -c 'i=0; while [ \$i -lt 8 ]; do printf \"%02d:abcdefghijklmnopq\n\" \$i; i=\$((i + 1)); done; exec sleep 100'" || exit 1
+$TMUX2 new-pane -x10 -y5 -X19 -Y2 "sh -c 'printf EDGE; exec sleep 100'" || exit 1
+compare floating-clip-window-edge
 
 # Floating pane clipped at the top-left corner (negative offsets).
 new_scene 40 12
@@ -208,14 +237,21 @@ $TMUX2 new-pane -x20 -y6 -X8 -Y7 "sh -c 'printf OVERST; exec sleep 100'" || exit
 compare floating-over-status
 
 # A window left with only a floating pane: killing the single tiled pane removes
-# it from the layout, so the area it occupied is no longer owned by any pane and
-# is drawn as EMPTY cells (middle dots) around the float. This is the only way to
-# produce a REDRAW_SPAN_EMPTY span.
+# it from the layout, so the area it occupied is no longer owned by any pane.
+# Use a visible fill character for the EMPTY cells around the float.
+$TMUX2 set -g fill-character '#[acs]~' || exit 1
 new_scene 40 12
 $TMUX2 new-pane -x20 -y6 -X8 -Y3 "sh -c 'printf FLOAT; exec sleep 100'" || exit 1
 tiled=$($TMUX2 list-panes -F '#{pane_floating_flag} #{pane_id}' | \
 	awk '$1==0{print $2; exit}') || exit 1
 $TMUX2 kill-pane -t "$tiled" || exit 1
 compare floating-empty
+
+# Same after pane-border-lines is set to none: empty window background is not a
+# pane border and should still use the dotted window fill.
+new_scene 40 12
+$TMUX2 breakp -W || exit 1
+$TMUX2 set pane-border-lines none || exit 1
+compare floating-empty-noborder
 
 exit 0

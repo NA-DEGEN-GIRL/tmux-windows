@@ -108,16 +108,15 @@ $TMUX splitw -tctrl || exit 1
 $TMUX selectl -tctrl tiled || { fail "selectl tiled"; exit 1; }
 COUNT=$($TMUX lsp -tctrl | wc -l)
 LAYOUT=$($TMUX display -p -tctrl '#{window_layout}' | tr -d '\r')
-# A tiled 2x2 layout is one column of two rows of two panes.
-case "$LAYOUT" in
-*\[*\{*\}*\{*\}*\]*)
-	[ "$COUNT" -eq 4 ] && echo "PASS 5: select-layout tiled ($LAYOUT)" ;;
-esac
-[ "$COUNT" -eq 4 ] || fail "5: tiled: expected 4 panes, got $COUNT"
-case "$LAYOUT" in
-*\[*\{*\}*\{*\}*\]*) ;;
-*) fail "5: layout is not tiled: $LAYOUT" ;;
-esac
+# A tiled 2x2 layout is one column (v) of two rows (h) of two panes (p).
+TYPES=$(echo "$LAYOUT" | grep -o '"t":"[a-z]*"' | cut -d'"' -f4 | tr -d '\n')
+if [ "$COUNT" -ne 4 ]; then
+	fail "5: tiled: expected 4 panes, got $COUNT"
+elif [ "$TYPES" != vhpphpp ]; then
+	fail "5: layout is not tiled: $LAYOUT"
+else
+	echo "PASS 5: select-layout tiled ($LAYOUT)"
+fi
 
 # --- Test 6: Kill window ---
 WCOUNT_BEFORE=$($TMUX lsw -tctrl | wc -l)
@@ -134,9 +133,8 @@ $TMUX has -tctrl || { fail "server died"; exit 1; }
 $TMUX lsp -s -tctrl -F '#{pane_id} #{window_layout}' | tr -d '\r' >$OUT
 BAD=0
 while read -r ID LAYOUT; do
-	# Each pane in a layout is WxH,X,Y,N where %N is its ID.
-	echo "$LAYOUT" | grep -o '[0-9]*x[0-9]*,[0-9]*,[0-9]*,[0-9]*' |
-	    sed 's/.*,/%/' | grep -qxF "$ID" ||
+	# Each pane in a layout has its ID as "I":"%N".
+	echo "$LAYOUT" | grep -qF "\"I\":\"$ID\"" ||
 	    { BAD=1; fail "7: pane $ID missing from layout $LAYOUT"; }
 done <$OUT
 [ $BAD -eq 0 ] && echo "PASS 7: server alive, layouts list every pane"

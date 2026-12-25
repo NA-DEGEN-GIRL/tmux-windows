@@ -1,4 +1,4 @@
-/* $OpenBSD$ */
+/* $OpenBSD: cmd-select-layout.c,v 1.47 2026/12/14 17:10:56 nicm Exp $ */
 
 /*
  * Copyright (c) 2009 Nicholas Marriott <nicholas.marriott@gmail.com>
@@ -31,6 +31,7 @@ static enum cmd_retval	cmd_select_layout_exec(struct cmd *,
 
 const struct cmd_entry cmd_select_layout_entry = {
 	.name = "select-layout",
+	.description = "Choose or apply a layout.",
 	.alias = "selectl",
 
 	.args = { "Enopt:", 0, 1, NULL },
@@ -44,6 +45,7 @@ const struct cmd_entry cmd_select_layout_entry = {
 
 const struct cmd_entry cmd_next_layout_entry = {
 	.name = "next-layout",
+	.description = "Select the next layout.",
 	.alias = "nextl",
 
 	.args = { "t:", 0, 0, NULL },
@@ -57,6 +59,7 @@ const struct cmd_entry cmd_next_layout_entry = {
 
 const struct cmd_entry cmd_previous_layout_entry = {
 	.name = "previous-layout",
+	.description = "Select the previous layout.",
 	.alias = "prevl",
 
 	.args = { "t:", 0, 0, NULL },
@@ -73,14 +76,14 @@ cmd_select_layout_exec(struct cmd *self, struct cmdq_item *item)
 {
 	struct args		*args = cmd_get_args(self);
 	struct cmd_find_state	*target = cmdq_get_target(item);
+	struct client		*c = cmdq_get_target_client(item);
 	struct winlink		*wl = target->wl;
 	struct window		*w = wl->window;
 	struct window_pane	*wp = target->wp;
+	struct layout_parse_ctx	*pctx = NULL;
 	const char		*layoutname;
-	char			*oldlayout, *cause;
-	int			 next, previous, layout;
-
-	server_unzoom_window(w);
+	char			*cause = NULL;
+	int			 next, previous, spread, layout = -1, flags = 0;
 
 	next = (cmd_get_entry(self) == &cmd_next_layout_entry);
 	if (args_has(args, 'n'))
@@ -88,62 +91,55 @@ cmd_select_layout_exec(struct cmd *self, struct cmdq_item *item)
 	previous = (cmd_get_entry(self) == &cmd_previous_layout_entry);
 	if (args_has(args, 'p'))
 		previous = 1;
+	spread = args_has(args, 'E');
 
-	oldlayout = w->old_layout;
-	w->old_layout = layout_dump(w, w->layout_root);
-
-	if (next || previous) {
-		if (next)
-			layout_set_next(w);
-		else
-			layout_set_previous(w);
-		goto changed;
-	}
-
-	if (args_has(args, 'E')) {
-		layout_spread_out(wp);
-		goto changed;
-	}
+	if (c != NULL &&
+	    (c->flags & CLIENT_CONTROL) &&
+	    (~c->flags & CLIENT_CONTROL_NEWLAYOUTS))
+		flags |= LAYOUT_CUSTOM_OLD_FORMAT;
 
 	if (args_count(args) != 0)
 		layoutname = args_string(args, 0);
 	else if (args_has(args, 'o'))
-		layoutname = oldlayout;
+		layoutname = w->old_layout;
 	else
 		layoutname = NULL;
 
-	if (!args_has(args, 'o')) {
-		if (layoutname == NULL)
-			layout = w->lastlayout;
-		else
-			layout = layout_set_lookup(layoutname);
-		if (layout != -1) {
-			layout_set_select(w, layout);
-			goto changed;
+	if (!next && !previous && !spread) {
+		if (!args_has(args, 'o')) {
+			if (layoutname == NULL)
+				layout = w->lastlayout;
+			else
+				layout = layout_set_lookup(layoutname);
+		}
+		if (layout == -1 && layoutname != NULL) {
+			pctx = layout_parse(w, layoutname, &cause);
+			if (pctx == NULL) {
+				cmdq_error(item, "%s: %s", cause, layoutname);
+				free(cause);
+				return (CMD_RETURN_ERROR);
+			}
 		}
 	}
 
-	if (layoutname != NULL) {
-		if (layout_parse(w, layoutname, &cause) == -1) {
-			cmdq_error(item, "%s: %s", cause, layoutname);
-			free(cause);
-			goto error;
-		}
-		goto changed;
-	}
+	server_unzoom_window(w);
+	free(w->old_layout);
+	w->old_layout = layout_dump(w, w->layout_root, flags);
+	if (next)
+		layout_set_next(w);
+	else if (previous)
+		layout_set_previous(w);
+	else if (spread)
+		layout_spread_out(wp);
+	else if (layout != -1)
+		layout_set_select(w, layout);
+	else if (pctx != NULL)
+		layout_apply(w, pctx);
+	else
+		return (CMD_RETURN_NORMAL);
 
-	free(oldlayout);
-	return (CMD_RETURN_NORMAL);
-
-changed:
-	free(oldlayout);
 	recalculate_sizes();
 	server_redraw_window(w);
-	notify_window("window-layout-changed", w);
+	events_fire_window("window-layout-changed", w);
 	return (CMD_RETURN_NORMAL);
-
-error:
-	free(w->old_layout);
-	w->old_layout = oldlayout;
-	return (CMD_RETURN_ERROR);
 }

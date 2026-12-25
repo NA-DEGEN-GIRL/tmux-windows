@@ -1,4 +1,4 @@
-/* $OpenBSD$ */
+/* $OpenBSD: names.c,v 1.50 2026/12/11 20:42:52 nicm Exp $ */
 
 /*
  * Copyright (c) 2009 Nicholas Marriott <nicholas.marriott@gmail.com>
@@ -140,7 +140,7 @@ check_window_name(struct window *w)
 	name = format_window_name(w);
 	if (strcmp(name, w->name) != 0) {
 		log_debug("@%u new name %s (was %s)", w->id, name, w->name);
-		window_set_name(w, name, WINDOW_NAME_FORBID_EXT);
+		window_set_name(w, name, CLEAN_UNTRUSTED);
 		server_redraw_window_borders(w);
 		server_status_window(w);
 	} else
@@ -314,10 +314,10 @@ parse_window_name(const char *in)
 	if (strlen(name) > 4 && strcasecmp(name + strlen(name) - 4, ".exe") == 0)
 		name[strlen(name) - 4] = '\0';
 #else
-	if (*name == '/')
+	if (PATH_IS_ABSOLUTE(name))
 		name = basename(name);
 #endif
-	name = clean_name(name, WINDOW_NAME_FORBID);
+	name = clean_name(name, CLEAN_NOSLASH);
 	free(copy);
 	if (name == NULL)
 		return (xstrdup(""));

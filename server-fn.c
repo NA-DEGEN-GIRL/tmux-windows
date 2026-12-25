@@ -1,4 +1,4 @@
-/* $OpenBSD$ */
+/* $OpenBSD: server-fn.c,v 1.160 2026/12/21 08:45:33 nicm Exp $ */
 
 /*
  * Copyright (c) 2007 Nicholas Marriott <nicholas.marriott@gmail.com>
@@ -33,6 +33,32 @@
 #endif
 
 #include "tmux.h"
+
+static void	server_fire_pane_exit(const char *, struct window_pane *);
+
+static void
+server_fire_pane_exit(const char *name, struct window_pane *wp)
+{
+	struct event_payload	*ep;
+	struct cmd_find_state	 fs;
+	int			 status = wp->status;
+	const char		*signame;
+
+	if (WIFSIGNALED(status))
+		signame = sig2name(WTERMSIG(status));
+
+	ep = event_payload_create();
+	cmd_find_from_pane(&fs, wp, 0);
+	event_payload_set_target(ep, &fs);
+	event_payload_set_pane(ep, "pane", wp);
+	event_payload_set_window(ep, "window", wp->window);
+	if (WIFEXITED(status))
+		event_payload_set_int(ep, "exit_status", WEXITSTATUS(status));
+	else if (WIFSIGNALED(status))
+		event_payload_set_string(ep, "exit_signal", "%s", signame);
+	event_payload_set_int(ep, "exit_success", status == 0);
+	events_fire(name, ep);
+}
 
 void
 server_redraw_client(struct client *c)
@@ -104,6 +130,19 @@ server_redraw_window(struct window *w)
 		    c->session->curw != NULL &&
 		    c->session->curw->window == w)
 			server_redraw_client(c);
+	}
+}
+
+void
+server_redraw_window_menu(struct window *w)
+{
+	struct client	*c;
+
+	TAILQ_FOREACH(c, &clients, entry) {
+		if (c->session != NULL &&
+		    c->session->curw != NULL &&
+		    c->session->curw->window == w)
+			c->flags |= CLIENT_REDRAWMENU;
 	}
 }
 
@@ -192,10 +231,11 @@ server_kill_pane(struct window_pane *wp)
 		server_kill_window(w, 1);
 		recalculate_sizes();
 	} else {
-		server_unzoom_window(w);
+		window_push_zoom(w, 0, wp->flags & PANE_ALWAYSONTOP);
 		server_client_remove_pane(wp);
 		layout_close_pane(wp);
 		window_remove_pane(w, wp);
+		window_pop_zoom(w);
 		server_redraw_window(w);
 	}
 }
@@ -203,10 +243,13 @@ server_kill_pane(struct window_pane *wp)
 void
 server_kill_window(struct window *w, int renumber)
 {
-	struct session	*s, *s1;
+	struct session	*s;
 	struct winlink	*wl;
 
-	RB_FOREACH_SAFE(s, sessions, &sessions, s1) {
+	window_add_ref(w, __func__);
+
+restart:
+	RB_FOREACH(s, sessions, &sessions) {
 		if (!session_has(s, w))
 			continue;
 
@@ -214,7 +257,7 @@ server_kill_window(struct window *w, int renumber)
 		while ((wl = winlink_find_by_window(&s->windows, w)) != NULL) {
 			if (session_detach(s, wl)) {
 				server_destroy_session_group(s);
-				break;
+				goto restart;
 			}
 			server_redraw_session_group(s);
 		}
@@ -223,6 +266,7 @@ server_kill_window(struct window *w, int renumber)
 			server_renumber_session(s);
 	}
 	recalculate_sizes();
+	window_remove_ref(w, __func__);
 }
 
 void
@@ -273,11 +317,10 @@ server_link_window(struct session *src, struct winlink *srcwl,
 		}
 		if (killflag) {
 			/*
-			 * Can't use session_detach as it will destroy session
-			 * if this makes it empty.
+			 * Can't use session_detach as it won't detach the only
+			 * window.
 			 */
-			notify_session_window("window-unlinked", dst,
-			    dstwl->window);
+			events_fire_winlink("window-unlinked", dstwl);
 			dstwl->flags &= ~WINLINK_ALERTFLAGS;
 			winlink_stack_remove(&dst->lastw, dstwl);
 			winlink_remove(&dst->windows, dstwl);
@@ -326,32 +369,44 @@ server_destroy_pane(struct window_pane *wp, int notify)
 	u_int			 sx = screen_size_x(&wp->base);
 	u_int			 sy = screen_size_y(&wp->base);
 
+	screen_write_flush_batch(wp);
+
 	if (wp->fd != -1) {
-#ifdef HAVE_UTEMPTER
-		utempter_remove_record(wp->fd);
-		kill(getpid(), SIGCHLD);
-#endif
+		window_pane_utmp_remove(wp);
 		bufferevent_free(wp->event);
 		wp->event = NULL;
 #ifdef _WIN32
-		if (wp->win32_pty != NULL)
-			win32_pty_close(wp->win32_pty);
-		else
-			closesocket((SOCKET)wp->fd);
-		wp->win32_pty = NULL;
+		window_pane_close_pty(wp);
 #else
 		close(wp->fd);
 #endif
 		wp->fd = -1;
 	}
 
-	remain_on_exit = options_get_number(wp->options, "remain-on-exit");
-	if (remain_on_exit != 0 && (~wp->flags & PANE_STATUSREADY))
+	if (wp->pipe_fd != -1) {
+		bufferevent_free(wp->pipe_event);
+		wp->pipe_event = NULL;
+#ifdef _WIN32
+		closesocket((SOCKET)wp->pipe_fd);
+#else
+		close(wp->pipe_fd);
+#endif
+		wp->pipe_fd = -1;
+	}
+
+	if (~wp->flags & PANE_STATUSREADY)
 		return;
+	if (wp->program_state != NULL) {
+		window_pane_clear_program_status(wp, 0);
+		server_status_window(w);
+		server_redraw_window_borders(w);
+	}
+	remain_on_exit = options_get_number(wp->options, "remain-on-exit");
 	switch (remain_on_exit) {
 	case 0:
 		break;
 	case 2:
+	case 4:
 		if (WIFEXITED(wp->status) && WEXITSTATUS(wp->status) == 0)
 			break;
 		/* FALLTHROUGH */
@@ -363,7 +418,7 @@ server_destroy_pane(struct window_pane *wp, int notify)
 
 		gettimeofday(&wp->dead_time, NULL);
 		if (notify)
-			notify_pane("pane-died", wp);
+			server_fire_pane_exit("pane-died", wp);
 
 		s = options_get_string(wp->options, "remain-on-exit-format");
 		if (*s != '\0') {
@@ -382,21 +437,24 @@ server_destroy_pane(struct window_pane *wp, int notify)
 		wp->base.mode &= ~MODE_CURSOR;
 
 		wp->flags |= PANE_REDRAW;
+		window_pane_wait_finish(wp);
 		return;
 	}
 
 	if (notify)
-		notify_pane("pane-exited", wp);
+		server_fire_pane_exit("pane-exited", wp);
 
-	server_unzoom_window(w);
+	window_push_zoom(w, 0, wp->flags & PANE_ALWAYSONTOP);
 	server_client_remove_pane(wp);
 	layout_close_pane(wp);
 	window_remove_pane(w, wp);
 
 	if (TAILQ_EMPTY(&w->panes))
 		server_kill_window(w, 1);
-	else
+	else {
+		window_pop_zoom(w);
 		server_redraw_window(w);
+	}
 }
 
 void
@@ -492,14 +550,14 @@ server_destroy_session(struct session *s)
 void
 server_check_unattached(void)
 {
-	struct session		*s;
+	struct session		*s, *s1;
 	struct session_group	*sg;
 
 	/*
 	 * If any sessions are no longer attached and have destroy-unattached
 	 * set, collect them.
 	 */
-	RB_FOREACH(s, sessions, &sessions) {
+	RB_FOREACH_SAFE(s, sessions, &sessions, s1) {
 		if (s->attached != 0)
 			continue;
 		switch (options_get_number(s->options, "destroy-unattached")) {
@@ -518,6 +576,7 @@ server_check_unattached(void)
 				continue;
 			break;
 		}
+		server_destroy_session(s);
 		session_destroy(s, 1, __func__);
 	}
 }

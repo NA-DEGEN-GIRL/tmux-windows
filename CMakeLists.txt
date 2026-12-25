@@ -1,4 +1,17 @@
 cmake_minimum_required(VERSION 3.16)
+
+# The toolchain file installs what vcpkg.json lists during project(), so the
+# options that need more libraries come first.
+option(TMUX_ENABLE_IMAGES
+    "Enable image support (sixel and kitty; needs zlib, libpng is optional)" OFF)
+option(TMUX_ENABLE_SIXEL "Alias for TMUX_ENABLE_IMAGES" OFF)
+if(TMUX_ENABLE_SIXEL)
+    set(TMUX_ENABLE_IMAGES ON)
+endif()
+if(TMUX_ENABLE_IMAGES AND NOT "images" IN_LIST VCPKG_MANIFEST_FEATURES)
+    list(APPEND VCPKG_MANIFEST_FEATURES images)
+endif()
+
 project(tmux C)
 
 include(CTest)
@@ -12,7 +25,6 @@ set(CMAKE_MSVC_RUNTIME_LIBRARY "MultiThreaded$<$<CONFIG:Debug>:Debug>")
 
 # Options
 option(TMUX_ENABLE_UTF8PROC "Enable utf8proc support" OFF)
-option(TMUX_ENABLE_SIXEL "Enable sixel image support" OFF)
 option(TMUX_WIN32_MANIFEST
     "Embed win32/tmux.manifest (UTF-8 code page, long paths)" ON)
 option(TMUX_ALLOW_STALE_CMD_PARSE
@@ -141,7 +153,6 @@ set(TMUX_SOURCES
     cmd-detach-client.c
     cmd-display-menu.c
     cmd-display-message.c
-    cmd-display-panes.c
     cmd-find.c
     cmd-find-window.c
     cmd-if-shell.c
@@ -199,6 +210,8 @@ set(TMUX_SOURCES
     control.c
     control-notify.c
     environ.c
+    events.c
+    events-payload.c
     file.c
     format.c
     format-draw.c
@@ -206,10 +219,12 @@ set(TMUX_SOURCES
     grid.c
     grid-reader.c
     grid-view.c
+    hooks.c
     hyperlinks.c
     input.c
     input-keys.c
     job.c
+    json.c
     key-bindings.c
     key-string.c
     layout.c
@@ -218,12 +233,11 @@ set(TMUX_SOURCES
     log.c
     menu.c
     mode-tree.c
+    monitor.c
     names.c
-    notify.c
     options.c
     options-table.c
     paste.c
-    popup.c
     proc.c
     prompt.c
     prompt-history.c
@@ -257,6 +271,7 @@ set(TMUX_SOURCES
     window-clock.c
     window-copy.c
     window-customize.c
+    window-panes.c
     window-switch.c
     window-tree.c
     window-visible.c
@@ -292,7 +307,6 @@ set(TMUX_COMPAT_SOURCES
     # strnlen: MSVC CRT provides strnlen; we define HAVE_STRNLEN in platform.h
     compat/memmem.c
     compat/getline.c
-    compat/fgetln.c
     compat/strcasestr.c
     compat/getopt_long.c
     compat/err.c
@@ -322,8 +336,18 @@ if(TMUX_ENABLE_UTF8PROC)
     list(APPEND TMUX_COMPAT_SOURCES compat/utf8proc.c)
 endif()
 
-if(TMUX_ENABLE_SIXEL)
-    list(APPEND TMUX_SOURCES image.c image-sixel.c)
+# Optional: images
+if(TMUX_ENABLE_IMAGES)
+    find_package(ZLIB REQUIRED)
+    find_package(PNG 1.6)
+    list(APPEND TMUX_SOURCES
+        image.c
+        image-decode.c
+        image-fallback.c
+        image-grid.c
+        image-kitty.c
+        image-sixel.c
+    )
 endif()
 
 # Localized MSVC /showIncludes output is not always parsed correctly by Ninja.
@@ -374,6 +398,8 @@ target_compile_definitions(tmux PRIVATE
     _CRT_NONSTDC_NO_DEPRECATE
     PACKAGE_NAME="tmux"
     PACKAGE_VERSION="${TMUX_PACKAGE_VERSION}"
+    # The mouse option is on by default, as Makefile.am sets it.
+    TMUX_MOUSE=1
     # Functions provided by compat/ source files we compile:
     # Do NOT define HAVE_X for these - compat.h needs to declare them
     # and the compat .c files provide implementations.
@@ -420,8 +446,14 @@ if(TMUX_ENABLE_UTF8PROC AND utf8proc_FOUND)
     target_compile_definitions(tmux PRIVATE HAVE_UTF8PROC)
 endif()
 
-if(TMUX_ENABLE_SIXEL)
-    target_compile_definitions(tmux PRIVATE ENABLE_SIXEL)
+# images
+if(TMUX_ENABLE_IMAGES)
+    target_compile_definitions(tmux PRIVATE ENABLE_IMAGES)
+    target_link_libraries(tmux PRIVATE ZLIB::ZLIB)
+    if(PNG_FOUND)
+        target_compile_definitions(tmux PRIVATE HAVE_LIBPNG)
+        target_link_libraries(tmux PRIVATE PNG::PNG)
+    endif()
 endif()
 
 # MSVC-specific settings
@@ -577,5 +609,5 @@ message(STATUS "")
 message(STATUS "tmux Windows build configuration:")
 message(STATUS "  Version:    ${TMUX_PACKAGE_VERSION}")
 message(STATUS "  UTF8PROC:   ${TMUX_ENABLE_UTF8PROC}")
-message(STATUS "  SIXEL:      ${TMUX_ENABLE_SIXEL}")
+message(STATUS "  Images:     ${TMUX_ENABLE_IMAGES}")
 message(STATUS "")

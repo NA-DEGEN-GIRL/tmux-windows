@@ -1,4 +1,4 @@
-/* $OpenBSD$ */
+/* $OpenBSD: file.c,v 1.26 2026/12/14 13:47:50 nicm Exp $ */
 
 /*
  * Copyright (c) 2019 Nicholas Marriott <nicholas.marriott@gmail.com>
@@ -106,6 +106,7 @@ file_write_all(int fd, const char *buf, size_t len)
 {
 	int	n;
 
+	errno = 0;
 	while (len > 0) {
 		n = _write(fd, buf, len > INT_MAX ? INT_MAX : (u_int)len);
 		if (n <= 0)
@@ -335,11 +336,9 @@ static void
 file_fire_done_cb(__unused int fd, __unused short events, void *arg)
 {
 	struct client_file	*cf = arg;
-	struct client		*c = cf->c;
 
-	if (cf->cb != NULL &&
-	    (cf->closed || c == NULL || (~c->flags & CLIENT_DEAD)))
-		cf->cb(c, cf->path, cf->error, 1, cf->buffer, cf->data);
+	if (cf->cb != NULL)
+		cf->cb(cf->c, cf->path, cf->error, 1, cf->buffer, cf->data);
 	file_free(cf);
 }
 
@@ -347,6 +346,9 @@ file_fire_done_cb(__unused int fd, __unused short events, void *arg)
 void
 file_fire_done(struct client_file *cf)
 {
+	if (cf->done)
+		return;
+	cf->done = 1;
 	event_once(-1, EV_TIMEOUT, file_fire_done_cb, cf, NULL);
 }
 
@@ -364,6 +366,7 @@ file_can_print(struct client *c)
 {
 	if (c == NULL ||
 	    (c->flags & CLIENT_ATTACHED) ||
+	    (c->flags & CLIENT_DEAD) ||
 	    (c->flags & CLIENT_CONTROL))
 		return (0);
 	return (1);
@@ -680,7 +683,8 @@ file_push(struct client_file *cf)
 	} else if (cf->stream > 2) {
 		close.stream = cf->stream;
 		proc_send(cf->peer, MSG_WRITE_CLOSE, -1, &close, sizeof close);
-		file_fire_done(cf);
+		if (cf->c == NULL || (~cf->c->flags & CLIENT_WRITE_ACK))
+			file_fire_done(cf);
 	}
 	free(msg);
 }
@@ -705,14 +709,48 @@ file_write_left(struct client_files *files)
 	return (waiting != 0);
 }
 
+/* Finish writing a client file. */
+static void
+file_write_finished(struct client_file *cf)
+{
+	struct msg_write_done	 msg;
+
+	if (cf->event != NULL) {
+		bufferevent_free(cf->event);
+		cf->event = NULL;
+	}
+	if (cf->fd != -1) {
+		if (close(cf->fd) != 0 && cf->error == 0)
+			cf->error = errno;
+		cf->fd = -1;
+	}
+
+	msg.stream = cf->stream;
+	msg.error = cf->error;
+	proc_send(cf->peer, MSG_WRITE_DONE, -1, &msg, sizeof msg);
+
+	if (cf->cb != NULL)
+		cf->cb(NULL, NULL, 0, -1, NULL, cf->data);
+	file_free(cf);
+}
+
 /* Client file write error callback. */
 static void
-file_write_error_callback(__unused struct bufferevent *bev, __unused short what,
+file_write_error_callback(__unused struct bufferevent *bev, short what,
     void *arg)
 {
 	struct client_file	*cf = arg;
+	int			 error;
+
+	if (what & EVBUFFER_ERROR)
+		error = errno;
+	else
+		error = EIO;
+	if (error == 0)
+		error = EIO;
 
 	log_debug("write error file %d", cf->stream);
+	cf->error = error;
 
 	bufferevent_free(cf->event);
 	cf->event = NULL;
@@ -720,8 +758,13 @@ file_write_error_callback(__unused struct bufferevent *bev, __unused short what,
 	close(cf->fd);
 	cf->fd = -1;
 
-	if (cf->cb != NULL)
-		cf->cb(NULL, NULL, 0, -1, NULL, cf->data);
+	if (cf->closed)
+		file_write_finished(cf);
+	else if (cf->cb != NULL) {
+		if (cf->stream != 1)
+			error = 0;
+		cf->cb(NULL, NULL, error, -1, NULL, cf->data);
+	}
 }
 
 /* Client file write callback. */
@@ -732,15 +775,10 @@ file_write_callback(__unused struct bufferevent *bev, void *arg)
 
 	log_debug("write check file %d", cf->stream);
 
-	if (cf->cb != NULL)
+	if (cf->closed && EVBUFFER_LENGTH(cf->event->output) == 0)
+		file_write_finished(cf);
+	else if (cf->cb != NULL)
 		cf->cb(NULL, NULL, 0, -1, NULL, cf->data);
-
-	if (cf->closed && EVBUFFER_LENGTH(cf->event->output) == 0) {
-		bufferevent_free(cf->event);
-		close(cf->fd);
-		RB_REMOVE(client_files, cf->tree, cf);
-		file_free(cf);
-	}
 }
 
 /* Handle a file write open message (client). */
@@ -827,6 +865,9 @@ file_write_data(struct client_files *files, struct imsg *imsg)
 	size_t			 msglen = imsg->hdr.len - IMSG_HEADER_SIZE;
 	struct client_file	 find, *cf;
 	size_t			 size = msglen - sizeof *msg;
+#ifdef _WIN32
+	int			 error;
+#endif
 
 	if (msglen < sizeof *msg)
 		fatalx("bad MSG_WRITE size");
@@ -840,11 +881,19 @@ file_write_data(struct client_files *files, struct imsg *imsg)
 #ifdef _WIN32
 	else if (cf->fd != -1 &&
 	    file_write_all(cf->fd, (const char *)(msg + 1), size) != 0) {
+		/* As file_write_error_callback(). */
+		error = errno;
+		if (error == 0)
+			error = EIO;
 		log_debug("write error file %d", cf->stream);
+		cf->error = error;
 		close(cf->fd);
 		cf->fd = -1;
-		if (cf->cb != NULL)
-			cf->cb(NULL, NULL, 0, -1, NULL, cf->data);
+		if (cf->cb != NULL) {
+			if (cf->stream != 1)
+				error = 0;
+			cf->cb(NULL, NULL, error, -1, NULL, cf->data);
+		}
 	}
 #endif
 }
@@ -863,15 +912,10 @@ file_write_close(struct client_files *files, struct imsg *imsg)
 	if ((cf = RB_FIND(client_files, files, &find)) == NULL)
 		fatalx("unknown stream number");
 	log_debug("close file %d", cf->stream);
+	cf->closed = 1;
 
 	if (cf->event == NULL || EVBUFFER_LENGTH(cf->event->output) == 0) {
-		if (cf->event != NULL)
-			bufferevent_free(cf->event);
-		if (cf->fd != -1)
-			close(cf->fd);
-		cf->fd = -1;
-		RB_REMOVE(client_files, files, cf);
-		file_free(cf);
+		file_write_finished(cf);
 	}
 }
 
@@ -931,6 +975,9 @@ file_read_callback(__unused struct bufferevent *bev, void *arg)
 	free(msg);
 }
 
+/* Has stdin been given to a read and closed? */
+static int file_stdin_closed;
+
 /* Handle a file read open message (client). */
 void
 file_read_open(struct client_files *files, struct tmuxpeer *peer,
@@ -975,12 +1022,14 @@ file_read_open(struct client_files *files, struct tmuxpeer *peer,
 		cf->fd = open(path, flags);
 #endif
 	else if (allow_streams) {
-		if (msg->fd != STDIN_FILENO)
+		if (msg->fd != STDIN_FILENO || file_stdin_closed)
 			errno = EBADF;
 		else {
 			cf->fd = dup(msg->fd);
-			if (close_received)
+			if (close_received) {
 				close(msg->fd); /* can only be used once */
+				file_stdin_closed = 1;
+			}
 		}
 	} else
 		errno = EBADF;
@@ -1057,13 +1106,37 @@ file_write_ready(struct client_files *files, struct imsg *imsg)
 	if (msglen != sizeof *msg)
 		return (-1);
 	find.stream = msg->stream;
-	if ((cf = RB_FIND(client_files, files, &find)) == NULL)
+	cf = RB_FIND(client_files, files, &find);
+	if (cf == NULL || cf->done)
 		return (0);
 	if (msg->error != 0) {
 		cf->error = msg->error;
 		file_fire_done(cf);
 	} else
 		file_push(cf);
+	return (0);
+}
+
+/* Handle a write done message (server). */
+int
+file_write_done(struct client_files *files, struct imsg *imsg)
+{
+	struct msg_write_done	*msg = imsg->data;
+	size_t			 msglen = imsg->hdr.len - IMSG_HEADER_SIZE;
+	struct client_file	 find, *cf;
+
+	if (msglen != sizeof *msg)
+		return (-1);
+	find.stream = msg->stream;
+	cf = RB_FIND(client_files, files, &find);
+	if (cf == NULL || cf->done)
+		return (0);
+	if (cf->c == NULL || (~cf->c->flags & CLIENT_WRITE_ACK))
+		return (0);
+
+	log_debug("file %d write done", cf->stream);
+	cf->error = msg->error;
+	file_fire_done(cf);
 	return (0);
 }
 
@@ -1080,7 +1153,8 @@ file_read_data(struct client_files *files, struct imsg *imsg)
 	if (msglen < sizeof *msg)
 		return (-1);
 	find.stream = msg->stream;
-	if ((cf = RB_FIND(client_files, files, &find)) == NULL)
+	cf = RB_FIND(client_files, files, &find);
+	if (cf == NULL || cf->done)
 		return (0);
 
 	log_debug("file %d read %zu bytes", cf->stream, bsize);
@@ -1105,7 +1179,8 @@ file_read_done(struct client_files *files, struct imsg *imsg)
 	if (msglen != sizeof *msg)
 		return (-1);
 	find.stream = msg->stream;
-	if ((cf = RB_FIND(client_files, files, &find)) == NULL)
+	cf = RB_FIND(client_files, files, &find);
+	if (cf == NULL || cf->done)
 		return (0);
 
 	log_debug("file %d read done", cf->stream);

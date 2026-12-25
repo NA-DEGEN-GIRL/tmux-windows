@@ -1,4 +1,4 @@
-/* cmd-parse.y SHA256: 1b624e6e301fdfcb56447d4f2be01139dacd25dfbfbc33d3b7905a1ccaa4fc7a */
+/* cmd-parse.y SHA256: e8e30c7329d824a79a8d7e9f5bf6b10f61b70dbe0ecfb3cf104cd06ecaad4df3 */
 /* A Bison parser, made by GNU Bison 3.8.2.  */
 
 /* Bison implementation for Yacc-like parsers in C
@@ -97,6 +97,7 @@ static char			*yylex_format(void);
 
 struct cmd_parse_scope {
 	int				 flag;
+	int				 taken;
 	TAILQ_ENTRY (cmd_parse_scope)	 entry;
 };
 
@@ -124,6 +125,22 @@ struct cmd_parse_command {
 };
 TAILQ_HEAD(cmd_parse_commands, cmd_parse_command);
 
+enum cmd_parse_value_type {
+	CMD_PARSE_VALUE_STRING,
+	CMD_PARSE_VALUE_ARGUMENT,
+	CMD_PARSE_VALUE_ARGUMENTS,
+	CMD_PARSE_VALUE_COMMAND,
+	CMD_PARSE_VALUE_COMMANDS
+};
+
+struct cmd_parse_owned_value {
+	enum cmd_parse_value_type		 type;
+	void					*value;
+
+	TAILQ_ENTRY(cmd_parse_owned_value)	 entry;
+};
+TAILQ_HEAD(cmd_parse_owned_values, cmd_parse_owned_value);
+
 struct cmd_parse_state {
 	FILE				*f;
 
@@ -142,10 +159,16 @@ struct cmd_parse_state {
 
 	struct cmd_parse_scope		*scope;
 	TAILQ_HEAD(, cmd_parse_scope)	 stack;
+
+	struct cmd_parse_owned_values	 values;
 };
 static struct cmd_parse_state parse_state;
 
 static char	*cmd_parse_get_error(const char *, u_int, const char *);
+static void	*cmd_parse_own(enum cmd_parse_value_type, void *);
+static struct cmd_parse_commands *cmd_parse_own_commands(void);
+static void	*cmd_parse_take(void *);
+static void	 cmd_parse_drop(void *);
 static void	 cmd_parse_free_command(struct cmd_parse_command *);
 static struct cmd_parse_commands *cmd_parse_new_commands(void);
 static void	 cmd_parse_free_commands(struct cmd_parse_commands *);
@@ -671,11 +694,11 @@ static const yytype_int8 yytranslate[] =
 /* YYRLINE[YYN] -- Source line where rule number YYN was defined.  */
 static const yytype_int16 yyrline[] =
 {
-       0,   144,   144,   145,   152,   156,   164,   168,   173,   184,
-     196,   200,   205,   229,   230,   232,   254,   276,   290,   302,
-     315,   325,   334,   344,   358,   375,   386,   404,   415,   419,
-     425,   439,   444,   452,   466,   484,   493,   503,   517,   534,
-     545,   563,   570,   576,   582,   588,   595,   599
+       0,   167,   167,   168,   175,   179,   187,   190,   194,   205,
+     217,   221,   226,   252,   253,   255,   277,   299,   314,   327,
+     342,   352,   361,   371,   385,   402,   413,   431,   443,   447,
+     453,   465,   470,   479,   494,   513,   522,   532,   546,   563,
+     574,   592,   601,   608,   615,   622,   630,   634
 };
 #endif
 
@@ -1293,7 +1316,7 @@ yyreduce:
                 {
 			struct cmd_parse_state	*ps = &parse_state;
 
-			ps->commands = (yyvsp[0].commands);
+			ps->commands = cmd_parse_take((yyvsp[0].commands));
 		}
     break;
 
@@ -1307,21 +1330,19 @@ yyreduce:
                 {
 			(yyval.commands) = (yyvsp[-2].commands);
 			TAILQ_CONCAT((yyval.commands), (yyvsp[-1].commands), entry);
-			free((yyvsp[-1].commands));
+			cmd_parse_drop((yyvsp[-1].commands));
 		}
     break;
 
   case 6: /* statement: %empty  */
                 {
-			(yyval.commands) = xmalloc (sizeof *(yyval.commands));
-			TAILQ_INIT((yyval.commands));
+			(yyval.commands) = cmd_parse_own_commands();
 		}
     break;
 
   case 7: /* statement: hidden_assignment  */
                 {
-			(yyval.commands) = xmalloc (sizeof *(yyval.commands));
-			TAILQ_INIT((yyval.commands));
+			(yyval.commands) = cmd_parse_own_commands();
 		}
     break;
 
@@ -1332,8 +1353,8 @@ yyreduce:
 			if (ps->scope == NULL || ps->scope->flag)
 				(yyval.commands) = (yyvsp[0].commands);
 			else {
-				(yyval.commands) = cmd_parse_new_commands();
-				cmd_parse_free_commands((yyvsp[0].commands));
+				(yyval.commands) = cmd_parse_own_commands();
+				cmd_parse_drop((yyvsp[0].commands));
 			}
 		}
     break;
@@ -1345,8 +1366,8 @@ yyreduce:
 			if (ps->scope == NULL || ps->scope->flag)
 				(yyval.commands) = (yyvsp[0].commands);
 			else {
-				(yyval.commands) = cmd_parse_new_commands();
-				cmd_parse_free_commands((yyvsp[0].commands));
+				(yyval.commands) = cmd_parse_own_commands();
+				cmd_parse_drop((yyvsp[0].commands));
 			}
 		}
     break;
@@ -1372,6 +1393,7 @@ yyreduce:
 			struct cmd_find_state	*fsp;
 			struct cmd_find_state	 fs;
 			int			 flags = FORMAT_NOJOBS;
+			char			*expanded;
 
 			if (cmd_find_valid_state(&pi->fs))
 				fsp = &pi->fs;
@@ -1379,12 +1401,13 @@ yyreduce:
 				cmd_find_from_client(&fs, c, 0);
 				fsp = &fs;
 			}
-			ft = format_create(NULL, pi->item, FORMAT_NONE, flags);
+			ft = format_create(c, pi->item, FORMAT_NONE, flags);
 			format_defaults(ft, c, fsp->s, fsp->wl, fsp->wp);
 
-			(yyval.token) = format_expand(ft, (yyvsp[0].token));
+			expanded = format_expand(ft, (yyvsp[0].token));
+			(yyval.token) = cmd_parse_own(CMD_PARSE_VALUE_STRING, expanded);
 			format_free(ft);
-			free((yyvsp[0].token));
+			cmd_parse_drop((yyvsp[0].token));
 		}
     break;
 
@@ -1407,7 +1430,7 @@ yyreduce:
 			}
 			if ((~flags & CMD_PARSE_PARSEONLY) && flag)
 				environ_put(global_environ, (yyvsp[0].token), 0);
-			free((yyvsp[0].token));
+			cmd_parse_drop((yyvsp[0].token));
 		}
     break;
 
@@ -1430,7 +1453,7 @@ yyreduce:
 			}
 			if ((~flags & CMD_PARSE_PARSEONLY) && flag)
 				environ_put(global_environ, (yyvsp[0].token), ENVIRON_HIDDEN);
-			free((yyvsp[0].token));
+			cmd_parse_drop((yyvsp[0].token));
 		}
     break;
 
@@ -1441,7 +1464,8 @@ yyreduce:
 
 			scope = xmalloc(sizeof *scope);
 			(yyval.flag) = scope->flag = format_true((yyvsp[0].token));
-			free((yyvsp[0].token));
+			scope->taken = scope->flag;
+			cmd_parse_drop((yyvsp[0].token));
 
 			if (ps->scope != NULL)
 				TAILQ_INSERT_HEAD(&ps->stack, ps->scope, entry);
@@ -1455,7 +1479,8 @@ yyreduce:
 			struct cmd_parse_scope	*scope;
 
 			scope = xmalloc(sizeof *scope);
-			scope->flag = !ps->scope->flag;
+			scope->flag = !ps->scope->taken;
+			scope->taken = 1;
 
 			free(ps->scope);
 			ps->scope = scope;
@@ -1468,8 +1493,10 @@ yyreduce:
 			struct cmd_parse_scope	*scope;
 
 			scope = xmalloc(sizeof *scope);
-			(yyval.flag) = scope->flag = format_true((yyvsp[0].token));
-			free((yyvsp[0].token));
+			scope->flag = !ps->scope->taken && format_true((yyvsp[0].token));
+			scope->taken = ps->scope->taken || scope->flag;
+			(yyval.flag) = scope->flag;
+			cmd_parse_drop((yyvsp[0].token));
 
 			free(ps->scope);
 			ps->scope = scope;
@@ -1492,8 +1519,8 @@ yyreduce:
 			if ((yyvsp[-3].flag))
 				(yyval.commands) = (yyvsp[-1].commands);
 			else {
-				(yyval.commands) = cmd_parse_new_commands();
-				cmd_parse_free_commands((yyvsp[-1].commands));
+				(yyval.commands) = cmd_parse_own_commands();
+				cmd_parse_drop((yyvsp[-1].commands));
 			}
 		}
     break;
@@ -1502,10 +1529,10 @@ yyreduce:
                 {
 			if ((yyvsp[-6].flag)) {
 				(yyval.commands) = (yyvsp[-4].commands);
-				cmd_parse_free_commands((yyvsp[-1].commands));
+				cmd_parse_drop((yyvsp[-1].commands));
 			} else {
 				(yyval.commands) = (yyvsp[-1].commands);
-				cmd_parse_free_commands((yyvsp[-4].commands));
+				cmd_parse_drop((yyvsp[-4].commands));
 			}
 		}
     break;
@@ -1514,14 +1541,14 @@ yyreduce:
                 {
 			if ((yyvsp[-4].flag)) {
 				(yyval.commands) = (yyvsp[-2].commands);
-				cmd_parse_free_commands((yyvsp[-1].elif).commands);
+				cmd_parse_drop((yyvsp[-1].elif).commands);
 			} else if ((yyvsp[-1].elif).flag) {
 				(yyval.commands) = (yyvsp[-1].elif).commands;
-				cmd_parse_free_commands((yyvsp[-2].commands));
+				cmd_parse_drop((yyvsp[-2].commands));
 			} else {
-				(yyval.commands) = cmd_parse_new_commands();
-				cmd_parse_free_commands((yyvsp[-2].commands));
-				cmd_parse_free_commands((yyvsp[-1].elif).commands);
+				(yyval.commands) = cmd_parse_own_commands();
+				cmd_parse_drop((yyvsp[-2].commands));
+				cmd_parse_drop((yyvsp[-1].elif).commands);
 			}
 		}
     break;
@@ -1530,16 +1557,16 @@ yyreduce:
                 {
 			if ((yyvsp[-7].flag)) {
 				(yyval.commands) = (yyvsp[-5].commands);
-				cmd_parse_free_commands((yyvsp[-4].elif).commands);
-				cmd_parse_free_commands((yyvsp[-1].commands));
+				cmd_parse_drop((yyvsp[-4].elif).commands);
+				cmd_parse_drop((yyvsp[-1].commands));
 			} else if ((yyvsp[-4].elif).flag) {
 				(yyval.commands) = (yyvsp[-4].elif).commands;
-				cmd_parse_free_commands((yyvsp[-5].commands));
-				cmd_parse_free_commands((yyvsp[-1].commands));
+				cmd_parse_drop((yyvsp[-5].commands));
+				cmd_parse_drop((yyvsp[-1].commands));
 			} else {
 				(yyval.commands) = (yyvsp[-1].commands);
-				cmd_parse_free_commands((yyvsp[-5].commands));
-				cmd_parse_free_commands((yyvsp[-4].elif).commands);
+				cmd_parse_drop((yyvsp[-5].commands));
+				cmd_parse_drop((yyvsp[-4].elif).commands);
 			}
 		}
     break;
@@ -1551,8 +1578,8 @@ yyreduce:
 				(yyval.elif).commands = (yyvsp[0].commands);
 			} else {
 				(yyval.elif).flag = 0;
-				(yyval.elif).commands = cmd_parse_new_commands();
-				cmd_parse_free_commands((yyvsp[0].commands));
+				(yyval.elif).commands = cmd_parse_own_commands();
+				cmd_parse_drop((yyvsp[0].commands));
 			}
 		}
     break;
@@ -1562,16 +1589,16 @@ yyreduce:
 			if ((yyvsp[-3].flag)) {
 				(yyval.elif).flag = 1;
 				(yyval.elif).commands = (yyvsp[-1].commands);
-				cmd_parse_free_commands((yyvsp[0].elif).commands);
+				cmd_parse_drop((yyvsp[0].elif).commands);
 			} else if ((yyvsp[0].elif).flag) {
 				(yyval.elif).flag = 1;
 				(yyval.elif).commands = (yyvsp[0].elif).commands;
-				cmd_parse_free_commands((yyvsp[-1].commands));
+				cmd_parse_drop((yyvsp[-1].commands));
 			} else {
 				(yyval.elif).flag = 0;
-				(yyval.elif).commands = cmd_parse_new_commands();
-				cmd_parse_free_commands((yyvsp[-1].commands));
-				cmd_parse_free_commands((yyvsp[0].elif).commands);
+				(yyval.elif).commands = cmd_parse_own_commands();
+				cmd_parse_drop((yyvsp[-1].commands));
+				cmd_parse_drop((yyvsp[0].elif).commands);
 			}
 		}
     break;
@@ -1580,12 +1607,13 @@ yyreduce:
                 {
 			struct cmd_parse_state	*ps = &parse_state;
 
-			(yyval.commands) = cmd_parse_new_commands();
+			(yyval.commands) = cmd_parse_own_commands();
 			if (!TAILQ_EMPTY(&(yyvsp[0].command)->arguments) &&
-			    (ps->scope == NULL || ps->scope->flag))
+			    (ps->scope == NULL || ps->scope->flag)) {
+				cmd_parse_take((yyvsp[0].command));
 				TAILQ_INSERT_TAIL((yyval.commands), (yyvsp[0].command), entry);
-			else
-				cmd_parse_free_command((yyvsp[0].command));
+			} else
+				cmd_parse_drop((yyvsp[0].command));
 		}
     break;
 
@@ -1599,7 +1627,7 @@ yyreduce:
                 {
 			(yyval.commands) = (yyvsp[-2].commands);
 			TAILQ_CONCAT((yyval.commands), (yyvsp[0].commands), entry);
-			free((yyvsp[0].commands));
+			cmd_parse_drop((yyvsp[0].commands));
 		}
     break;
 
@@ -1607,15 +1635,13 @@ yyreduce:
                 {
 			struct cmd_parse_state	*ps = &parse_state;
 
+			(yyval.commands) = (yyvsp[-2].commands);
 			if (!TAILQ_EMPTY(&(yyvsp[0].command)->arguments) &&
 			    (ps->scope == NULL || ps->scope->flag)) {
-				(yyval.commands) = (yyvsp[-2].commands);
+				cmd_parse_take((yyvsp[0].command));
 				TAILQ_INSERT_TAIL((yyval.commands), (yyvsp[0].command), entry);
-			} else {
-				(yyval.commands) = cmd_parse_new_commands();
-				cmd_parse_free_commands((yyvsp[-2].commands));
-				cmd_parse_free_command((yyvsp[0].command));
-			}
+			} else
+				cmd_parse_drop((yyvsp[0].command));
 		}
     break;
 
@@ -1632,6 +1658,7 @@ yyreduce:
 			(yyval.command) = xcalloc(1, sizeof *(yyval.command));
 			(yyval.command)->line = ps->input->line;
 			TAILQ_INIT(&(yyval.command)->arguments);
+			cmd_parse_own(CMD_PARSE_VALUE_COMMAND, (yyval.command));
 		}
     break;
 
@@ -1646,8 +1673,9 @@ yyreduce:
 
 			arg = xcalloc(1, sizeof *arg);
 			arg->type = CMD_PARSE_STRING;
-			arg->string = (yyvsp[0].token);
+			arg->string = cmd_parse_take((yyvsp[0].token));
 			TAILQ_INSERT_HEAD(&(yyval.command)->arguments, arg, entry);
+			cmd_parse_own(CMD_PARSE_VALUE_COMMAND, (yyval.command));
 		}
     break;
 
@@ -1661,12 +1689,13 @@ yyreduce:
 			TAILQ_INIT(&(yyval.command)->arguments);
 
 			TAILQ_CONCAT(&(yyval.command)->arguments, (yyvsp[0].arguments), entry);
-			free((yyvsp[0].arguments));
+			cmd_parse_drop((yyvsp[0].arguments));
 
 			arg = xcalloc(1, sizeof *arg);
 			arg->type = CMD_PARSE_STRING;
-			arg->string = (yyvsp[-1].token);
+			arg->string = cmd_parse_take((yyvsp[-1].token));
 			TAILQ_INSERT_HEAD(&(yyval.command)->arguments, arg, entry);
+			cmd_parse_own(CMD_PARSE_VALUE_COMMAND, (yyval.command));
 		}
     break;
 
@@ -1675,8 +1704,8 @@ yyreduce:
 			if ((yyvsp[-2].flag))
 				(yyval.commands) = (yyvsp[-1].commands);
 			else {
-				(yyval.commands) = cmd_parse_new_commands();
-				cmd_parse_free_commands((yyvsp[-1].commands));
+				(yyval.commands) = cmd_parse_own_commands();
+				cmd_parse_drop((yyvsp[-1].commands));
 			}
 		}
     break;
@@ -1685,10 +1714,10 @@ yyreduce:
                 {
 			if ((yyvsp[-4].flag)) {
 				(yyval.commands) = (yyvsp[-3].commands);
-				cmd_parse_free_commands((yyvsp[-1].commands));
+				cmd_parse_drop((yyvsp[-1].commands));
 			} else {
 				(yyval.commands) = (yyvsp[-1].commands);
-				cmd_parse_free_commands((yyvsp[-3].commands));
+				cmd_parse_drop((yyvsp[-3].commands));
 			}
 		}
     break;
@@ -1697,14 +1726,14 @@ yyreduce:
                 {
 			if ((yyvsp[-3].flag)) {
 				(yyval.commands) = (yyvsp[-2].commands);
-				cmd_parse_free_commands((yyvsp[-1].elif).commands);
+				cmd_parse_drop((yyvsp[-1].elif).commands);
 			} else if ((yyvsp[-1].elif).flag) {
 				(yyval.commands) = (yyvsp[-1].elif).commands;
-				cmd_parse_free_commands((yyvsp[-2].commands));
+				cmd_parse_drop((yyvsp[-2].commands));
 			} else {
-				(yyval.commands) = cmd_parse_new_commands();
-				cmd_parse_free_commands((yyvsp[-2].commands));
-				cmd_parse_free_commands((yyvsp[-1].elif).commands);
+				(yyval.commands) = cmd_parse_own_commands();
+				cmd_parse_drop((yyvsp[-2].commands));
+				cmd_parse_drop((yyvsp[-1].elif).commands);
 			}
 		}
     break;
@@ -1713,16 +1742,16 @@ yyreduce:
                 {
 			if ((yyvsp[-5].flag)) {
 				(yyval.commands) = (yyvsp[-4].commands);
-				cmd_parse_free_commands((yyvsp[-3].elif).commands);
-				cmd_parse_free_commands((yyvsp[-1].commands));
+				cmd_parse_drop((yyvsp[-3].elif).commands);
+				cmd_parse_drop((yyvsp[-1].commands));
 			} else if ((yyvsp[-3].elif).flag) {
 				(yyval.commands) = (yyvsp[-3].elif).commands;
-				cmd_parse_free_commands((yyvsp[-4].commands));
-				cmd_parse_free_commands((yyvsp[-1].commands));
+				cmd_parse_drop((yyvsp[-4].commands));
+				cmd_parse_drop((yyvsp[-1].commands));
 			} else {
 				(yyval.commands) = (yyvsp[-1].commands);
-				cmd_parse_free_commands((yyvsp[-4].commands));
-				cmd_parse_free_commands((yyvsp[-3].elif).commands);
+				cmd_parse_drop((yyvsp[-4].commands));
+				cmd_parse_drop((yyvsp[-3].elif).commands);
 			}
 		}
     break;
@@ -1734,8 +1763,8 @@ yyreduce:
 				(yyval.elif).commands = (yyvsp[0].commands);
 			} else {
 				(yyval.elif).flag = 0;
-				(yyval.elif).commands = cmd_parse_new_commands();
-				cmd_parse_free_commands((yyvsp[0].commands));
+				(yyval.elif).commands = cmd_parse_own_commands();
+				cmd_parse_drop((yyvsp[0].commands));
 			}
 		}
     break;
@@ -1745,16 +1774,16 @@ yyreduce:
 			if ((yyvsp[-2].flag)) {
 				(yyval.elif).flag = 1;
 				(yyval.elif).commands = (yyvsp[-1].commands);
-				cmd_parse_free_commands((yyvsp[0].elif).commands);
+				cmd_parse_drop((yyvsp[0].elif).commands);
 			} else if ((yyvsp[0].elif).flag) {
 				(yyval.elif).flag = 1;
 				(yyval.elif).commands = (yyvsp[0].elif).commands;
-				cmd_parse_free_commands((yyvsp[-1].commands));
+				cmd_parse_drop((yyvsp[-1].commands));
 			} else {
 				(yyval.elif).flag = 0;
-				(yyval.elif).commands = cmd_parse_new_commands();
-				cmd_parse_free_commands((yyvsp[-1].commands));
-				cmd_parse_free_commands((yyvsp[0].elif).commands);
+				(yyval.elif).commands = cmd_parse_own_commands();
+				cmd_parse_drop((yyvsp[-1].commands));
+				cmd_parse_drop((yyvsp[0].elif).commands);
 			}
 		}
     break;
@@ -1764,12 +1793,15 @@ yyreduce:
 			(yyval.arguments) = xcalloc(1, sizeof *(yyval.arguments));
 			TAILQ_INIT((yyval.arguments));
 
+			cmd_parse_take((yyvsp[0].argument));
 			TAILQ_INSERT_HEAD((yyval.arguments), (yyvsp[0].argument), entry);
+			cmd_parse_own(CMD_PARSE_VALUE_ARGUMENTS, (yyval.arguments));
 		}
     break;
 
   case 42: /* arguments: argument arguments  */
                 {
+			cmd_parse_take((yyvsp[-1].argument));
 			TAILQ_INSERT_HEAD((yyvsp[0].arguments), (yyvsp[-1].argument), entry);
 			(yyval.arguments) = (yyvsp[0].arguments);
 		}
@@ -1779,7 +1811,8 @@ yyreduce:
                 {
 			(yyval.argument) = xcalloc(1, sizeof *(yyval.argument));
 			(yyval.argument)->type = CMD_PARSE_STRING;
-			(yyval.argument)->string = (yyvsp[0].token);
+			(yyval.argument)->string = cmd_parse_take((yyvsp[0].token));
+			cmd_parse_own(CMD_PARSE_VALUE_ARGUMENT, (yyval.argument));
 		}
     break;
 
@@ -1787,7 +1820,8 @@ yyreduce:
                 {
 			(yyval.argument) = xcalloc(1, sizeof *(yyval.argument));
 			(yyval.argument)->type = CMD_PARSE_STRING;
-			(yyval.argument)->string = (yyvsp[0].token);
+			(yyval.argument)->string = cmd_parse_take((yyvsp[0].token));
+			cmd_parse_own(CMD_PARSE_VALUE_ARGUMENT, (yyval.argument));
 		}
     break;
 
@@ -1795,7 +1829,8 @@ yyreduce:
                 {
 			(yyval.argument) = xcalloc(1, sizeof *(yyval.argument));
 			(yyval.argument)->type = CMD_PARSE_COMMANDS;
-			(yyval.argument)->commands = (yyvsp[0].commands);
+			(yyval.argument)->commands = cmd_parse_take((yyvsp[0].commands));
+			cmd_parse_own(CMD_PARSE_VALUE_ARGUMENT, (yyval.argument));
 		}
     break;
 
@@ -1809,7 +1844,7 @@ yyreduce:
                         {
 				(yyval.commands) = (yyvsp[-2].commands);
 				TAILQ_CONCAT((yyval.commands), (yyvsp[-1].commands), entry);
-				free((yyvsp[-1].commands));
+				cmd_parse_drop((yyvsp[-1].commands));
 			}
     break;
 
@@ -2092,22 +2127,116 @@ cmd_parse_free_commands(struct cmd_parse_commands *cmds)
 	free(cmds);
 }
 
+static void *
+cmd_parse_own(enum cmd_parse_value_type type, void *value)
+{
+	struct cmd_parse_state		*ps = &parse_state;
+	struct cmd_parse_owned_value	*v;
+
+	v = xmalloc(sizeof *v);
+	v->type = type;
+	v->value = value;
+	TAILQ_INSERT_TAIL(&ps->values, v, entry);
+	return (value);
+}
+
+static struct cmd_parse_commands *
+cmd_parse_own_commands(void)
+{
+	struct cmd_parse_commands	*cmds;
+
+	cmds = cmd_parse_new_commands();
+	return (cmd_parse_own(CMD_PARSE_VALUE_COMMANDS, cmds));
+}
+
+static struct cmd_parse_owned_value *
+cmd_parse_find_value(void *value)
+{
+	struct cmd_parse_state		*ps = &parse_state;
+	struct cmd_parse_owned_value	*v;
+
+	TAILQ_FOREACH_REVERSE(v, &ps->values, cmd_parse_owned_values, entry) {
+		if (v->value == value)
+			return (v);
+	}
+	fatalx("parser value not owned");
+}
+
+static void *
+cmd_parse_take(void *value)
+{
+	struct cmd_parse_state		*ps = &parse_state;
+	struct cmd_parse_owned_value	*v;
+
+	v = cmd_parse_find_value(value);
+	TAILQ_REMOVE(&ps->values, v, entry);
+	free(v);
+	return (value);
+}
+
+static void
+cmd_parse_free_value(enum cmd_parse_value_type type, void *value)
+{
+	switch (type) {
+	case CMD_PARSE_VALUE_STRING:
+		free(value);
+		break;
+	case CMD_PARSE_VALUE_ARGUMENT:
+		cmd_parse_free_argument(value);
+		break;
+	case CMD_PARSE_VALUE_ARGUMENTS:
+		cmd_parse_free_arguments(value);
+		free(value);
+		break;
+	case CMD_PARSE_VALUE_COMMAND:
+		cmd_parse_free_command(value);
+		break;
+	case CMD_PARSE_VALUE_COMMANDS:
+		cmd_parse_free_commands(value);
+		break;
+	}
+}
+
+static void
+cmd_parse_drop(void *value)
+{
+	struct cmd_parse_state		*ps = &parse_state;
+	struct cmd_parse_owned_value	*v;
+
+	v = cmd_parse_find_value(value);
+	TAILQ_REMOVE(&ps->values, v, entry);
+	cmd_parse_free_value(v->type, v->value);
+	free(v);
+}
+
 static struct cmd_parse_commands *
 cmd_parse_run_parser(char **cause)
 {
-	struct cmd_parse_state	*ps = &parse_state;
-	struct cmd_parse_scope	*scope, *scope1;
-	int			 retval;
+	struct cmd_parse_state		*ps = &parse_state;
+	struct cmd_parse_scope		*scope, *scope1;
+	struct cmd_parse_owned_value	*v, *v1;
+	int				 retval;
 
 	ps->commands = NULL;
 	TAILQ_INIT(&ps->stack);
+	TAILQ_INIT(&ps->values);
 
 	retval = yyparse();
 	TAILQ_FOREACH_SAFE(scope, &ps->stack, entry, scope1) {
 		TAILQ_REMOVE(&ps->stack, scope, entry);
 		free(scope);
 	}
+	free(ps->scope);
+	ps->scope = NULL;
+
+	TAILQ_FOREACH_SAFE(v, &ps->values, entry, v1) {
+		TAILQ_REMOVE(&ps->values, v, entry);
+		cmd_parse_free_value(v->type, v->value);
+		free(v);
+	}
 	if (retval != 0) {
+		if (ps->commands != NULL)
+			cmd_parse_free_commands(ps->commands);
 		*cause = ps->error;
 		return (NULL);
 	}
@@ -2241,6 +2370,7 @@ cmd_parse_expand_alias(struct cmd_parse_command *cmd,
 	if (last == NULL) {
 		pr->status = CMD_PARSE_SUCCESS;
 		pr->cmdlist = cmd_list_new();
+		cmd_parse_free_commands(cmds);
 		return (1);
 	}
 
@@ -2253,6 +2383,7 @@ cmd_parse_expand_alias(struct cmd_parse_command *cmd,
 	pi->flags |= CMD_PARSE_NOALIAS;
 	cmd_parse_build_commands(cmds, pi, pr);
 	pi->flags &= ~CMD_PARSE_NOALIAS;
+	cmd_parse_free_commands(cmds);
 	return (1);
 }
 
@@ -2331,15 +2462,10 @@ cmd_parse_build_commands(struct cmd_parse_commands *cmds,
 	}
 	cmd_parse_log_commands(cmds, __func__);
 
-	/*
-	 * Parse each command into a command list. Create a new command list
-	 * for each line (unless the flag is set) so they get a new group (so
-	 * the queue knows which ones to remove if a command fails when
-	 * executed).
-	 */
+	/* By default, an error skips only the rest of the current line. */
 	result = cmd_list_new();
 	TAILQ_FOREACH(cmd, cmds, entry) {
-		if (((~pi->flags & CMD_PARSE_ONEGROUP) && cmd->line != line)) {
+		if ((~pi->flags & CMD_PARSE_ONESEQUENCE) && cmd->line != line) {
 			if (current != NULL) {
 				cmd_parse_print_commands(pi, current);
 				cmd_list_move(result, current);
@@ -2411,60 +2537,59 @@ cmd_parse_from_string(const char *s, struct cmd_parse_input *pi)
 	}
 
 	/*
-	 * When parsing a string, put commands in one group even if there are
+	 * When parsing a string, use one sequence even if there are
 	 * multiple lines. This means { a \n b } is identical to "a ; b" when
 	 * given as an argument to another command.
 	 */
-	pi->flags |= CMD_PARSE_ONEGROUP;
+	pi->flags |= CMD_PARSE_ONESEQUENCE;
 	return (cmd_parse_from_buffer(s, strlen(s), pi));
 }
 
-enum cmd_parse_status
+static struct cmdq_item *
+cmd_parse_to_item(const char *s, struct cmd_parse_input *pi,
+    struct cmdq_state *state, char **error)
+{
+	struct cmd_parse_result	*pr;
+	struct cmdq_item	*item = NULL;
+
+	pr = cmd_parse_from_string(s, pi);
+	switch (pr->status) {
+	case CMD_PARSE_ERROR:
+		if (error != NULL)
+			*error = pr->error;
+		else
+			free(pr->error);
+		break;
+	case CMD_PARSE_SUCCESS:
+		item = cmdq_get_command(pr->cmdlist, state);
+		cmd_list_free(pr->cmdlist);
+		break;
+	}
+	return (item);
+}
+
+struct cmdq_item *
 cmd_parse_and_insert(const char *s, struct cmd_parse_input *pi,
     struct cmdq_item *after, struct cmdq_state *state, char **error)
 {
-	struct cmd_parse_result	*pr;
 	struct cmdq_item	*item;
 
-	pr = cmd_parse_from_string(s, pi);
-	switch (pr->status) {
-	case CMD_PARSE_ERROR:
-		if (error != NULL)
-			*error = pr->error;
-		else
-			free(pr->error);
-		break;
-	case CMD_PARSE_SUCCESS:
-		item = cmdq_get_command(pr->cmdlist, state);
-		cmdq_insert_after(after, item);
-		cmd_list_free(pr->cmdlist);
-		break;
-	}
-	return (pr->status);
+	item = cmd_parse_to_item(s, pi, state, error);
+	if (item == NULL)
+		return (NULL);
+	return (cmdq_insert_after(after, item));
 }
 
-enum cmd_parse_status
+struct cmdq_item *
 cmd_parse_and_append(const char *s, struct cmd_parse_input *pi,
     struct client *c, struct cmdq_state *state, char **error)
 {
-	struct cmd_parse_result	*pr;
 	struct cmdq_item	*item;
 
-	pr = cmd_parse_from_string(s, pi);
-	switch (pr->status) {
-	case CMD_PARSE_ERROR:
-		if (error != NULL)
-			*error = pr->error;
-		else
-			free(pr->error);
-		break;
-	case CMD_PARSE_SUCCESS:
-		item = cmdq_get_command(pr->cmdlist, state);
-		cmdq_append(c, item);
-		cmd_list_free(pr->cmdlist);
-		break;
-	}
-	return (pr->status);
+	item = cmd_parse_to_item(s, pi, state, error);
+	if (item == NULL)
+		return (NULL);
+	return (cmdq_append(c, item));
 }
 
 struct cmd_parse_result *
@@ -2770,9 +2895,10 @@ yylex(void)
 			 */
 			next = yylex_getc();
 			if (condition && next == '{') {
-				yylval.token = yylex_format();
-				if (yylval.token == NULL)
+				token = yylval.token = yylex_format();
+				if (token == NULL)
 					return (ERROR);
+				cmd_parse_own(CMD_PARSE_VALUE_STRING, token);
 				return (FORMAT);
 			}
 			while (next != '\n' && next != EOF)
@@ -2789,35 +2915,37 @@ yylex(void)
 			 * % is a condition unless it is all % or all numbers,
 			 * then it is a token.
 			 */
-			yylval.token = yylex_get_word('%');
-			for (cp = yylval.token; *cp != '\0'; cp++) {
+			token = yylval.token = yylex_get_word('%');
+			for (cp = token; *cp != '\0'; cp++) {
 				if (*cp != '%' && !isdigit((u_char)*cp))
 					break;
 			}
-			if (*cp == '\0')
+			if (*cp == '\0') {
+				cmd_parse_own(CMD_PARSE_VALUE_STRING, token);
 				return (TOKEN);
+			}
 			ps->condition = 1;
-			if (strcmp(yylval.token, "%hidden") == 0) {
-				free(yylval.token);
+			if (strcmp(token, "%hidden") == 0) {
+				free(token);
 				return (HIDDEN);
 			}
-			if (strcmp(yylval.token, "%if") == 0) {
-				free(yylval.token);
+			if (strcmp(token, "%if") == 0) {
+				free(token);
 				return (IF);
 			}
-			if (strcmp(yylval.token, "%else") == 0) {
-				free(yylval.token);
+			if (strcmp(token, "%else") == 0) {
+				free(token);
 				return (ELSE);
 			}
-			if (strcmp(yylval.token, "%elif") == 0) {
-				free(yylval.token);
+			if (strcmp(token, "%elif") == 0) {
+				free(token);
 				return (ELIF);
 			}
-			if (strcmp(yylval.token, "%endif") == 0) {
-				free(yylval.token);
+			if (strcmp(token, "%endif") == 0) {
+				free(token);
 				return (ENDIF);
 			}
-			free(yylval.token);
+			free(token);
 			return (ERROR);
 		}
 
@@ -2827,7 +2955,7 @@ yylex(void)
 		token = yylex_token(ch);
 		if (token == NULL)
 			return (ERROR);
-		yylval.token = token;
+		yylval.token = cmd_parse_own(CMD_PARSE_VALUE_STRING, token);
 
 		if (strchr(token, '=') != NULL && yylex_is_var(*token, 1)) {
 			for (cp = token + 1; *cp != '='; cp++) {
@@ -2885,9 +3013,10 @@ error:
 static int
 yylex_token_escape(char **buf, size_t *len)
 {
-	int	 ch, type, o2, o3, mlen;
-	u_int	 size, i, tmp;
-	char	 s[9], m[MB_LEN_MAX];
+	struct utf8_data	ud;
+	int			ch, type, o2, o3;
+	u_int			size, i, tmp;
+	char			s[9];
 
 	ch = yylex_getc();
 
@@ -2972,17 +3101,15 @@ unicode:
 		yyerror("invalid \\%c argument", type);
 		return (0);
 	}
-#ifdef _WIN32
-	/* The CRT wctomb() only takes 16-bit characters. */
-	mlen = win32_utf8_encode(tmp, m);
-#else
-	mlen = wctomb(m, tmp);
-#endif
-	if (mlen <= 0 || mlen > (int)sizeof m) {
+	if (tmp == 0) {
 		yyerror("invalid \\%c argument", type);
 		return (0);
 	}
-	yylex_append(buf, len, m, mlen);
+	if (utf8_fromwc(tmp, &ud) != UTF8_DONE && ud.size == 0) {
+		yyerror("invalid \\%c argument", type);
+		return (0);
+	}
+	yylex_append(buf, len, ud.data, ud.size);
 	return (1);
 }
 
