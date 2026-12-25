@@ -128,6 +128,21 @@ $TMUX send-keys -t info:0 C-c
 expect 10 info:0 '#{pane_current_command}' bash "bash after foreground sleep"
 $TMUX send-keys -t info:0 'kill %1' Enter
 
+# A program can report its directory itself. The path in OSC 9;9 is a Windows
+# one, as a prompt set up for Windows Terminal sends.
+cat >"$OUT/osc.sh" <<'EOF'
+case $1 in
+drive) printf '\033]9;9;"C:\\Program Files\\한글"\033\\' ;;
+unc) printf '\033]9;9;\\\\server\\share\\dir\033\\' ;;
+esac
+EOF
+$TMUX send-keys -t info:0 "sh '$OUT/osc.sh' drive" Enter
+expect 10 info:0 '#{s|^file://[^/]*||:pane_path}' \
+    '/C:/Program%20Files/%ED%95%9C%EA%B8%80' "OSC 9;9 with a drive"
+$TMUX send-keys -t info:0 "sh '$OUT/osc.sh' unc" Enter
+expect 10 info:0 '#{pane_path}' 'file://server/share/dir' \
+    "OSC 9;9 with a network path"
+
 # --- cmd.exe ---
 $TMUX new-window -d -t info:1 -- cmd.exe /K
 expect 10 info:1 '#{pane_current_command}' cmd "cmd pane is cmd"

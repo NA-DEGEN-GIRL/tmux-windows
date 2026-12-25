@@ -184,7 +184,8 @@ Most items below have a regression test (see Regression Tests).
 ### Pane information
 
 `#{pane_current_command}`, `#{pane_current_path}` and `automatic-rename`
-work for cmd.exe, PowerShell and Git Bash panes; see Pane Command And Path.
+work for cmd.exe, PowerShell and Git Bash panes, and `#{pane_path}` for
+shells that report their directory; see Pane Command And Path.
 
 ### Terminal features
 
@@ -356,10 +357,15 @@ directory. Limits of this approximation:
 - A shell that reads a command's output itself, such as bash running
   `$(command)`, may show as the shell while that command writes output.
 
-The path is the working directory of that process. PowerShell's
-`Set-Location` does not change the process working directory, so add this to
-the PowerShell profile (PowerShell 7.2+) for `#{pane_current_path}`, and
-`split-window -c "#{pane_current_path}"`, to follow `cd`:
+The path is the working directory of that process. A shell can also report
+its directory itself with OSC 7 or, as the prompts in Windows Terminal's
+documentation do, with OSC 9;9: `#{pane_path}` is then a URL such as
+`file://host/C:/dir`, or `file://server/share` for a network path.
+
+PowerShell's `Set-Location` does not change the process working directory,
+so add this to the PowerShell profile (PowerShell 7.2+) for
+`#{pane_current_path}`, and `split-window -c "#{pane_current_path}"`, to
+follow `cd`:
 
 ```powershell
 $ExecutionContext.InvokeCommand.LocationChangedAction = {
@@ -390,6 +396,7 @@ $ExecutionContext.InvokeCommand.LocationChangedAction = {
 | `tty-keys.c` | The primary device attributes do not mark the end of the terminal's answers |
 | `utf8.c` | tmux's own UTF-8 decoder and encoder |
 | `tmux.h`, `input-keys.c` | Key codes whose types fit in the 32-bit enumerations of MSVC |
+| `input.c` | OSC 9;9 with Windows paths |
 | `cmd-parse.y` | CRLF line endings and a UTF-8 byte order mark |
 | `control.c` | Control mode over the tty channel; CR before LF dropped |
 | `cmd-run-shell.c`, `cmd-pipe-pane.c` | CRLF output lines; pipe-pane standard handles for `-I`/`-O` |
@@ -471,7 +478,7 @@ CI runs `ctest -L unit`, which selects all three.
 | `win32-popup.sh` | `display-popup -E` closing, no leaked console hosts, Ctrl-C and resize in popups, a popup with a program that does not exist, pasting, `display-popup -C`, exit statuses of popups and `split-window -W` |
 | `win32-text.sh` | strftime, regex, fnmatch, widths, copy mode search, non-ASCII `send-keys`, and through a nested client: terminal features, mouse, cursor style and colour, OSC 52, the buffer editor |
 | `win32-unicode.sh` (8 tests) | Korean option values, names, `send-keys -l` (also outside the BMP), `-e`, `-c`, a non-ANSI install directory, and (with `mt.exe`) a copy of `tmux.exe` without the UTF-8 code page |
-| `win32-pane-info.sh` | `pane_current_command`, `automatic-rename` and `pane_current_path` for Git Bash, cmd.exe and PowerShell, background commands, programs with shells of their own, Windows command line names |
+| `win32-pane-info.sh` | `pane_current_command`, `automatic-rename` and `pane_current_path` for Git Bash, cmd.exe and PowerShell, background commands, programs with shells of their own, Windows command line names, `pane_path` from OSC 9;9 |
 | `win32-install.sh` | `install-user.ps1` with a scratch install directory and registry key, under Windows PowerShell and pwsh |
 
 Note: The tests use `OUT` instead of `TMP` for temp file variables to avoid

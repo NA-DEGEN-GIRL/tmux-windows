@@ -3446,9 +3446,10 @@ input_osc_7(struct input_ctx *ictx, const char *p)
 static void
 input_osc_9_9(struct input_ctx *ictx, const char *p)
 {
-	char	 host[HOST_NAME_MAX + 1], *uri, *out;
-	size_t	 len, size, i;
-	u_char	 ch;
+	char		 host[HOST_NAME_MAX + 1], *uri, *out;
+	const char	*slash = "", *keep = "-._~/";
+	size_t		 len, size, i;
+	u_char		 ch;
 
 	if (gethostname(host, sizeof host) != 0)
 		return;
@@ -3459,16 +3460,33 @@ input_osc_9_9(struct input_ctx *ictx, const char *p)
 		p++;
 		len -= 2;
 	}
-	if (len == 0 || *p != '/')
+	if (len == 0 || !PATH_IS_ABSOLUTE(p))
 		return;
+#ifdef _WIN32
+	/*
+	 * This is normally a Windows path: C:\dir is file://host/C:/dir and
+	 * \\server\share is file://server/share.
+	 */
+	if (len > 2 && p[0] == '\\' && p[1] == '\\') {
+		*host = '\0';
+		p += 2;
+		len -= 2;
+	} else if (*p != '/' && *p != '\\')
+		slash = "/";
+	keep = "-._~/:";
+#endif
 
-	size = (sizeof "file://") + strlen(host) + len * 3;
+	size = (sizeof "file://") + strlen(host) + strlen(slash) + len * 3;
 	uri = xmalloc(size);
-	out = uri + xsnprintf(uri, size, "file://%s", host);
+	out = uri + xsnprintf(uri, size, "file://%s%s", host, slash);
 
 	for (i = 0; i < len; i++) {
 		ch = p[i];
-		if ((ch < 0x80 && isalnum(ch)) || strchr("-._~/", ch) != NULL)
+#ifdef _WIN32
+		if (ch == '\\')
+			ch = '/';
+#endif
+		if ((ch < 0x80 && isalnum(ch)) || strchr(keep, ch) != NULL)
 			*out++ = ch;
 		else
 			out += xsnprintf(out, 4, "%%%02X", ch);
