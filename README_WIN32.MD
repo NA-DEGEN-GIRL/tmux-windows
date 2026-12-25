@@ -470,7 +470,7 @@ CI runs `ctest -L unit`, which selects all three.
 | `win32-has-session.sh` | Port of upstream `has-session-return.sh` exit codes |
 | `win32-layout.sh` (7 tests) | Pane geometry after splits and layouts |
 | `win32-history.sh` | Lines printed in a pane are neither lost nor repeated when it is resized, split, or resized in the alternate screen |
-| `win32-control-client.sh` (7 tests) | A control client with piped stdin runs or fails promptly, then the upstream control-client pane operations |
+| `win32-control-client.sh` (8 tests) | A control client with piped stdin runs or fails promptly, the upstream control-client pane operations, the `wait-exit` client flag |
 | `win32-attach.sh` | Unique client names, late answers of the terminal, suspend-client, lock-command, console restore on detach, `detach-client -P` (and sparing a parent off the console), the nested session guard, control mode from pipes (with CRLF) and from a console |
 | `win32-ipc.sh` | `-f`/`-v` and non-ASCII arguments reaching an auto-started server, silent or bad connections, many concurrent clients, concurrent server start, piped clients and attach, dying servers, `-D` servers staying, label checks, refusing foreign pipes, Node with piped stdio, the TTY queue limit, a busy server, removing empty logs |
 | `win32-files.sh` | `load-buffer`/`save-buffer`/`show-buffer`/`source-file` with files, `-` and pipes, `source -n`, non-ASCII paths, binary output (no CR), relative, `~`, MSYS style and `\\?\` paths (also for `-f`), `/dev/null`, wildcards, `source-file -q`, configuration files and prompt history in the home directory |

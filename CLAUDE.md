@@ -93,7 +93,7 @@ exit 77 means skipped:
 - `win32-has-session.sh` — exit code validation
 - `win32-layout.sh` — pane dimension verification (7 tests)
 - `win32-history.sh` — no lines are lost or repeated when a pane is resized
-- `win32-control-client.sh` — control mode and complex pane operations (7 tests)
+- `win32-control-client.sh` — control mode and complex pane operations (8 tests)
 - `win32-attach.sh` — attached clients: names, terminal answers, suspend, lock, detach -P, nesting, control mode
 - `win32-ipc.sh` — client/server IPC: autostart args, auth, concurrency, label checks, foreign pipes
 - `win32-files.sh` — client file I/O (`load-buffer`, `save-buffer`, `source-file`, `source -n`, `-`), forms of path, wildcards, home directory

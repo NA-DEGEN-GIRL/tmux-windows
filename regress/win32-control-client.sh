@@ -3,9 +3,9 @@
 # Control mode test for Windows.
 # Upstream control-client-sanity.sh exercises -C mode with a sequence of
 # pane operations. Test 1 runs a control client with piped stdin: it must
-# either work or fail promptly with an error, never hang. The remaining
-# tests make the same pane operations with ordinary clients and check
-# their effects.
+# either work or fail promptly with an error, never hang. The next tests
+# make the same pane operations with ordinary clients and check their
+# effects. Test 8 runs a control client that waits before it exits.
 
 PATH=/bin:/usr/bin
 TERM=screen
@@ -17,7 +17,7 @@ $TMUX kill-server 2>/dev/null
 
 FNULL="-fNUL"
 OUT=$(mktemp)
-trap 'rm -f "$OUT" "$OUT.err"; $TMUX kill-server 2>/dev/null' 0 1 15
+trap 'rm -f "$OUT" "$OUT".*; $TMUX kill-server 2>/dev/null' 0 1 15
 FAIL=0
 
 fail() {
@@ -138,6 +138,44 @@ while read -r ID LAYOUT; do
 	    { BAD=1; fail "7: pane $ID missing from layout $LAYOUT"; }
 done <$OUT
 [ $BAD -eq 0 ] && echo "PASS 7: server alive, layouts list every pane"
+
+# --- Test 8: a control client that waits before it exits ---
+# With wait-exit the client stays after %exit until it gets an empty line,
+# also if that arrives together with another one. Its input stays open, so
+# only this can end it.
+until_ok() {
+	i=0
+	while [ $i -lt 150 ]; do
+		"$@" && return 0
+		sleep 0.2
+		i=$((i + 1))
+	done
+	return 1
+}
+waits() {
+	$TMUX lsc -F '#{client_flags}' 2>/dev/null | grep -q wait-exit
+}
+{
+	printf 'refresh-client -f wait-exit\n'
+	until_ok test -e $OUT.go
+	printf 'a\n\n'
+	until_ok test -e $OUT.done || until_ok test -e $OUT.done
+} | { timeout 120 $TMUX -C attach -tctrl >$OUT 2>&1; echo $? >$OUT.rc; } &
+RC=
+if until_ok waits; then
+	$TMUX detach-client -s ctrl
+	until_ok grep -q '^%exit' $OUT
+	sleep 1
+	[ -s $OUT.rc ] && RC="$(cat $OUT.rc) before the line"
+	touch $OUT.go
+	[ -z "$RC" ] && until_ok test -s $OUT.rc && RC=$(cat $OUT.rc)
+else
+	RC="did not attach: $(tail -3 $OUT)"
+fi
+touch $OUT.go $OUT.done
+wait
+[ "$RC" = 0 ] && echo "PASS 8: wait-exit ends at an empty line" ||
+	fail "8: wait-exit: exit '$RC'"
 
 $TMUX kill-server 2>/dev/null
 
