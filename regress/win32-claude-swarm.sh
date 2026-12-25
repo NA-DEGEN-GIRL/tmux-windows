@@ -215,7 +215,7 @@ printf 'CWD %s\n' "$(pwd -W)"
 printf 'READY\n'
 IFS= read -r line
 printf 'GOT %s\n' "$(printf '%s' "$line" | tr -d '\033' | od -An -tx1 | tr -d ' \n')"
-sleep 60
+sleep 600
 EOF
 printf 'prompt with "quotes" and 한글' >"$DIR/prompt.md"
 EXPECT=$(printf 'prompt with "quotes" and 한글' | od -An -tx1 | tr -d ' \n')
