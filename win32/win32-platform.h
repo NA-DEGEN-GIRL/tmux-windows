@@ -924,6 +924,7 @@ wchar_t	*win32_ipc_utf8_to_wide(const char *);
 char	*win32_ipc_wide_to_utf8(const wchar_t *);
 char	*win32_ipc_strerror(DWORD);
 HANDLE	 win32_launch_server(int, char **, const char *, char **);
+void	 win32_launch_relay(void);
 void	 win32_server_close_log(void);
 extern int win32_server_autostart;
 struct client;
