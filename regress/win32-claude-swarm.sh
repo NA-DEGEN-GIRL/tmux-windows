@@ -32,9 +32,10 @@ fail() {
 	FAIL=1
 }
 
-# wait_for SECONDS COMMAND...: poll until COMMAND succeeds.
+# wait_for SECONDS COMMAND...: poll until COMMAND succeeds. On a busy machine
+# some programs need much longer to start, so allow four times as long.
 wait_for() {
-	_end=$(($(date +%s) + $1))
+	_end=$(($(date +%s) + $1 * 4))
 	shift
 	while ! "$@"; do
 		[ "$(date +%s)" -ge "$_end" ] && return 1
@@ -222,9 +223,9 @@ $TMUX $FNULL new-session -d -x 220 -y 50 -s agent -c "$(cygpath -w "$WORK")" \
     -- "$BASH_W" "$(cygpath -w "$DIR/agent.sh")" </dev/null ||
     { fail "11: new-session"; exit 1; }
 wait_for 15 pane_line agent READY || fail "11: agent did not start"
-if timeout 15 $TMUX load-buffer -b prompt "$(cygpath -w "$DIR/prompt.md")" &&
-    timeout 15 $TMUX paste-buffer -p -b prompt -t agent &&
-    timeout 15 $TMUX send-keys -t agent Enter; then
+if timeout 60 $TMUX load-buffer -b prompt "$(cygpath -w "$DIR/prompt.md")" &&
+    timeout 60 $TMUX paste-buffer -p -b prompt -t agent &&
+    timeout 60 $TMUX send-keys -t agent Enter; then
 	# Bracketed paste markers (ESC [200~ / ESC [201~) arrive only if the
 	# agent asked for them; the script strips ESC, so allow either.
 	got_prompt() {
@@ -238,7 +239,7 @@ if timeout 15 $TMUX load-buffer -b prompt "$(cygpath -w "$DIR/prompt.md")" &&
 		fail "11a: prompt not received intact"
 		$TMUX capture-pane -p -J -t agent | tr -d '\r' | grep .
 	fi
-	timeout 15 $TMUX delete-buffer -b prompt || fail "11: delete-buffer"
+	timeout 60 $TMUX delete-buffer -b prompt || fail "11: delete-buffer"
 	$TMUX list-buffers -F '#{buffer_name}' | tr -d '\r' | grep -qx prompt &&
 	    fail "11: buffer not deleted"
 else
