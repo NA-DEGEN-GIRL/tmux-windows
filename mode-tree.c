@@ -1,4 +1,4 @@
-/* $OpenBSD$ */
+/* $OpenBSD: mode-tree.c,v 1.107 2026/12/08 12:46:09 nicm Exp $ */
 
 /*
  * Copyright (c) 2017 Nicholas Marriott <nicholas.marriott@gmail.com>
@@ -37,8 +37,7 @@ enum mode_tree_preview {
 };
 
 #define MODE_TREE_PREFIX_STYLE \
-	"#{?mode_tree_selected,#[default]#[noacs]," \
-	"#[fg=themelightgrey]#[bg=default]#[noacs]}"
+	"#[fg=themelightgrey]#[bg=default]#[noacs]"
 
 #define MODE_TREE_PREFIX_FORMAT \
 	MODE_TREE_PREFIX_STYLE \
@@ -48,7 +47,7 @@ enum mode_tree_preview {
 	"#[acs]x" MODE_TREE_PREFIX_STYLE "   }," \
 	"#{mode_tree_repeat}}" \
 	"#{?mode_tree_branch," \
-	"#[acs]#{?mode_tree_last,mq,tq}" MODE_TREE_PREFIX_STYLE "> ,}" \
+	"#[acs]#{?mode_tree_last,mq,tq}+" MODE_TREE_PREFIX_STYLE " ,}" \
 	"#{?mode_tree_has_children," \
 	"#{?mode_tree_expanded,#[fg=themered]-" MODE_TREE_PREFIX_STYLE " ," \
 	"#[fg=themegreen]+" MODE_TREE_PREFIX_STYLE " }," \
@@ -206,8 +205,6 @@ static const char* mode_tree_help_start[] = {
 	"#[fg=themelightgrey]"
 	"        C-s #[#{E:tree-mode-border-style},acs]x#[default] Search forward",
 	"#[fg=themelightgrey]"
-	"        C-r #[#{E:tree-mode-border-style},acs]x#[default] Search backward",
-	"#[fg=themelightgrey]"
 	"          n #[#{E:tree-mode-border-style},acs]x#[default] Repeat search forward",
 	"#[fg=themelightgrey]"
 	"          N #[#{E:tree-mode-border-style},acs]x#[default] Repeat search backward",
@@ -280,11 +277,22 @@ mode_tree_free_items(struct mode_tree_list *mtl)
 static void
 mode_tree_check_selected(struct mode_tree_data *mtd)
 {
+	if (mtd->height == 0)
+		return;
+
+	/* If the list has shrunk, do not leave empty lines at the bottom. */
+	if (mtd->line_size <= mtd->height)
+		mtd->offset = 0;
+	else if (mtd->offset > mtd->line_size - mtd->height)
+		mtd->offset = mtd->line_size - mtd->height;
+
 	/*
-	 * If the current line would now be off screen reset the offset to the
-	 * last visible line.
+	 * If the current line would now be off screen move the offset so it is
+	 * visible.
 	 */
-	if (mtd->current > mtd->height - 1)
+	if (mtd->current < mtd->offset)
+		mtd->offset = mtd->current;
+	else if (mtd->current > mtd->offset + mtd->height - 1)
 		mtd->offset = mtd->current - mtd->height + 1;
 }
 
@@ -504,20 +512,14 @@ mode_tree_set_current(struct mode_tree_data *mtd, uint64_t tag)
 
 	if (mode_tree_get_tag(mtd, tag, &found)) {
 		mtd->current = found;
-		if (mtd->current > mtd->height - 1)
-			mtd->offset = mtd->current - mtd->height + 1;
-		else
-			mtd->offset = 0;
+		mode_tree_check_selected(mtd);
 		return (1);
 	}
 	if (mtd->current >= mtd->line_size) {
 		if (mtd->line_size == 0)
 			return (0);
 		mtd->current = mtd->line_size - 1;
-		if (mtd->current > mtd->height - 1)
-			mtd->offset = mtd->current - mtd->height + 1;
-		else
-			mtd->offset = 0;
+		mode_tree_check_selected(mtd);
 	}
 	return (0);
 }
@@ -686,13 +688,13 @@ mode_tree_build(struct mode_tree_data *mtd)
 
 	if (mtd->line_list != NULL && tag == UINT64_MAX)
 		tag = mtd->line_list[mtd->current].item->tag;
-	mode_tree_set_current(mtd, tag);
 
 	mtd->width = screen_size_x(s);
 	if (mtd->preview != MODE_TREE_PREVIEW_OFF)
 		mode_tree_set_height(mtd);
 	else
 		mtd->height = screen_size_y(s);
+	mode_tree_set_current(mtd, tag);
 	mode_tree_check_selected(mtd);
 }
 
@@ -838,6 +840,11 @@ mode_tree_draw(struct mode_tree_data *mtd)
 	if (mtd->line_size == 0)
 		return;
 
+	w = mtd->width;
+	h = mtd->height;
+	if (w == 0 || h == 0)
+		return;
+
 	alignlen = xmalloc((mtd->maxdepth + 1) * sizeof *alignlen);
 
 	memcpy(&gc0, &grid_default_cell, sizeof gc0);
@@ -848,9 +855,6 @@ mode_tree_draw(struct mode_tree_data *mtd)
 
 	dfg = gc.fg;
 	dfg0 = gc0.fg;
-
-	w = mtd->width;
-	h = mtd->height;
 
 	screen_write_start(&ctx, s);
 	screen_write_clearscreen(&ctx, 8);
@@ -955,16 +959,19 @@ mode_tree_draw(struct mode_tree_data *mtd)
 			}
 		} else {
 			screen_write_clearendofline(&ctx, gc.bg);
-			format_draw(&ctx, &gc, prefix_width, prefix, NULL, 0);
+			format_draw(&ctx, &gc, prefix_width, prefix, NULL,
+			    FORMAT_DRAW_DEFAULT_COLOURS);
 			if (left != 0) {
 				screen_write_cursormove(&ctx, prefix_width,
 				    i - mtd->offset, 0);
-				format_draw(&ctx, &gc, left, text, NULL, 0);
+				format_draw(&ctx, &gc, left, text, NULL,
+				    FORMAT_DRAW_DEFAULT_COLOURS);
 				if (mti->text != NULL && width < w) {
 					screen_write_cursormove(&ctx, width,
 					    i - mtd->offset, 0);
 					format_draw(&ctx, &gc, w - width,
-					    mti->text, NULL, 0);
+					    mti->text, NULL,
+					    FORMAT_DRAW_DEFAULT_COLOURS);
 				}
 			}
 		}
@@ -1360,7 +1367,7 @@ mode_tree_menu_callback(__unused struct menu *menu, __unused u_int idx,
 	struct mode_tree_menu	*mtm = data;
 	struct mode_tree_data	*mtd = mtm->data;
 
-	if (mtd->dead || key == KEYC_NONE)
+	if (mtd->dead || (mtm->c->flags & CLIENT_DEAD) || key == KEYC_NONE)
 		goto out;
 
 	if (mtm->line >= mtd->line_size)
@@ -1369,6 +1376,7 @@ mode_tree_menu_callback(__unused struct menu *menu, __unused u_int idx,
 	mtd->menucb(mtd->modedata, mtm->c, key);
 
 out:
+	server_client_unref(mtm->c);
 	mode_tree_remove_ref(mtd);
 	free(mtm);
 }
@@ -1377,12 +1385,14 @@ static void
 mode_tree_display_menu(struct mode_tree_data *mtd, struct client *c, u_int x,
     u_int y, int outside)
 {
+	struct window		*w = mtd->wp->window;
 	struct mode_tree_item	*mti;
 	struct menu		*menu;
 	const struct menu_item	*items;
 	struct mode_tree_menu	*mtm;
 	char			*title;
-	u_int			 line;
+	enum box_lines		 lines;
+	u_int			 line, sx, sy;
 
 	if (mtd->offset + y > mtd->line_size - 1)
 		line = mtd->current;
@@ -1404,15 +1414,22 @@ mode_tree_display_menu(struct mode_tree_data *mtd, struct client *c, u_int x,
 	mtm = xmalloc(sizeof *mtm);
 	mtm->data = mtd;
 	mtm->c = c;
+	mtm->c->references++;
 	mtm->line = line;
 	mtd->references++;
 
-	if (x >= (menu->width + 4) / 2)
-		x -= (menu->width + 4) / 2;
+	lines = options_get_number(w->options, "menu-border-lines");
+	menu_get_size(menu, lines, &sx, &sy);
+	if (x >= sx / 2)
+		x -= sx / 2;
 	else
 		x = 0;
-	if (menu_display(menu, 0, 0, NULL, x, y, c, BOX_LINES_DEFAULT, NULL,
-	    NULL, NULL, NULL, mode_tree_menu_callback, mtm) != 0) {
+	x += mtd->wp->xoff;
+	y += mtd->wp->yoff;
+
+	if (menu_display(menu, 0, 0, NULL, x, y, c, lines, NULL, NULL, NULL,
+	    NULL, mode_tree_menu_callback, mtm) != 0) {
+		server_client_unref(mtm->c);
 		mode_tree_remove_ref(mtd);
 		free(mtm);
 		menu_free(menu);
@@ -1818,26 +1835,34 @@ mode_tree_key(struct mode_tree_data *mtd, struct client *c, key_code *key,
 	return (0);
 }
 
-void
+struct cmdq_item *
 mode_tree_run_command(struct client *c, struct cmd_find_state *fs,
-    const char *template, const char *name)
+    const char *template, const char *name, struct cmdq_item *after)
 {
 	struct cmdq_state	*state;
-	char			*command, *error;
-	enum cmd_parse_status	 status;
+	struct cmdq_item	*item;
+	char			*cmd, *error;
 
-	command = cmd_template_replace(template, name, 1);
-	if (command != NULL && *command != '\0') {
-		state = cmdq_new_state(fs, NULL, 0);
-		status = cmd_parse_and_append(command, NULL, c, state, &error);
-		if (status == CMD_PARSE_ERROR) {
-			if (c != NULL) {
-				*error = toupper((u_char)*error);
-				status_message_set(c, -1, 1, 0, 0, "%s", error);
-			}
-			free(error);
-		}
-		cmdq_free_state(state);
+	if (name == NULL)
+		return (NULL);
+	cmd = cmd_template_replace(template, name, 1);
+	if (*cmd == '\0') {
+		free(cmd);
+		return (NULL);
 	}
-	free(command);
+	state = cmdq_new_state(fs, NULL, 0);
+	if (after == NULL)
+		item = cmd_parse_and_append(cmd, NULL, c, state, &error);
+	else
+		item = cmd_parse_and_insert(cmd, NULL, after, state, &error);
+	cmdq_free_state(state);
+	free(cmd);
+	if (item == NULL) {
+		if (c != NULL) {
+			*error = toupper((u_char)*error);
+			status_message_set(c, -1, 1, 0, 0, "%s", error);
+		}
+		free(error);
+	}
+	return (item);
 }

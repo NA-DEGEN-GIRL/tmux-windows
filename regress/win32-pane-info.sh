@@ -128,6 +128,21 @@ $TMUX send-keys -t info:0 C-c
 expect 10 info:0 '#{pane_current_command}' bash "bash after foreground sleep"
 $TMUX send-keys -t info:0 'kill %1' Enter
 
+# A program can report its directory itself. The path in OSC 9;9 is a Windows
+# one, as a prompt set up for Windows Terminal sends.
+cat >"$OUT/osc.sh" <<'EOF'
+case $1 in
+drive) printf '\033]9;9;"C:\\Program Files\\한글"\033\\' ;;
+unc) printf '\033]9;9;\\\\server\\share\\dir\033\\' ;;
+esac
+EOF
+$TMUX send-keys -t info:0 "sh '$OUT/osc.sh' drive" Enter
+expect 10 info:0 '#{s|^file#://[^/]*||:pane_path}' \
+    '/C:/Program%20Files/%ED%95%9C%EA%B8%80' "OSC 9;9 with a drive"
+$TMUX send-keys -t info:0 "sh '$OUT/osc.sh' unc" Enter
+expect 10 info:0 '#{pane_path}' 'file://server/share/dir' \
+    "OSC 9;9 with a network path"
+
 # --- cmd.exe ---
 $TMUX new-window -d -t info:1 -- cmd.exe /K
 expect 10 info:1 '#{pane_current_command}' cmd "cmd pane is cmd"
@@ -222,6 +237,34 @@ $TMUX new-window -d -t info:6 "\"$HOST_W\" extra arguments"
 expect 10 info:6 '#{pane_dead}' 1 "quoted path command exited"
 expect 1 info:6 '#{pane_current_command}' "host name" \
     "quoted path with spaces and arguments"
+
+# --- Titles ---
+# With the first output the console host reports the path of the program as
+# title, and cmd.exe adds the command it runs to it. A title that the user has
+# given stays, until the program sets one of its own.
+shows() {
+	$TMUX capture-pane -p -t "$1" | tr -d '\r' | grep -q "^$2"
+}
+WAIT="\"$(cygpath -w "$TEST_TMUX")\" -L$LABEL wait-for"
+$TMUX new-window -d -t info:8 \
+    "$WAIT t1& echo one& $WAIT t2& title new title& echo two& $WAIT t3"
+$TMUX select-pane -t info:8 -T 'my title'
+$TMUX wait-for -S t1
+wait_for 10 shows info:8 one || fail "no output in the window with a title"
+expect 1 info:8 '#{pane_title}' 'my title' "title kept at the first output"
+$TMUX wait-for -S t2
+wait_for 10 shows info:8 two || fail "no output after a new title"
+# An elevated cmd.exe adds a prefix.
+expect 1 info:8 '#{s|^.*new title$|new title|:pane_title}' 'new title' \
+    "title set by the program"
+$TMUX wait-for -S t3
+
+$TMUX split-window -d -t info:8 -T 'other title'
+$TMUX send-keys -t info:8.1 'ping -n 2 127.0.0.1 & echo do^ne' Enter
+wait_for 15 shows info:8.1 done || fail "no output of a command in cmd.exe"
+expect 1 info:8.1 '#{pane_title}' 'other title' \
+    "split-window -T title kept by cmd.exe"
+$TMUX kill-window -t info:8
 
 $TMUX set -g default-shell "$HOST_W"
 $TMUX set -wg automatic-rename off

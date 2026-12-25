@@ -417,11 +417,6 @@ int		 asprintf(char **, const char *, ...);
 int		 vasprintf(char **, const char *, va_list);
 #endif
 
-#ifndef HAVE_FGETLN
-/* fgetln.c */
-char		*fgetln(FILE *, size_t *);
-#endif
-
 #ifndef HAVE_GETLINE
 /* getline.c */
 ssize_t		 getline(char **, size_t *, FILE *);
@@ -453,6 +448,11 @@ void		*reallocarray(void *, size_t, size_t);
 void		*recallocarray(void *, size_t, size_t, size_t);
 #endif
 
+#ifdef HAVE_KEYCTL
+/* keyring-linux.c */
+void		 fork_session_keyring(void);
+#endif
+
 #ifdef HAVE_SYSTEMD
 /* systemd.c */
 int		 systemd_activated(void);
@@ -460,28 +460,17 @@ int		 systemd_create_socket(int, char **);
 int		 systemd_move_to_new_cgroup(char **);
 #endif
 
-/*
- * A Unicode code point. MSVC's wchar_t is only 16 bits so cannot hold
- * characters outside the Basic Multilingual Plane.
- */
-#ifdef _WIN32
-typedef uint32_t utf8_wchar;
-#define UTF8_WCHAR_MAX 0x10ffff
-#else
-typedef wchar_t utf8_wchar;
-#define UTF8_WCHAR_MAX WCHAR_MAX
-#endif
-
 #ifdef HAVE_UTF8PROC
 /* utf8proc.c */
-int		 utf8proc_wcwidth(utf8_wchar);
-int		 utf8proc_mbtowc(utf8_wchar *, const char *, size_t);
-int		 utf8proc_wctomb(char *, utf8_wchar);
+int		 utf8proc_wcwidth(int);
+int		 utf8proc_mbtowc(int *, const char *, size_t);
+int		 utf8proc_wctomb(char *, int);
 #endif
 
 #ifdef NEED_FUZZING
 /* tmux.c */
 #define main __weak main
+#define fnmatch(pattern, string, flags) (FNM_NOMATCH)
 #define regcomp(preg, pattern, cflags) (0)
 #define regexec(preg, string, nmatch, pmatch, eflags) (REG_NOMATCH)
 #define regfree(preg) ((void)0)

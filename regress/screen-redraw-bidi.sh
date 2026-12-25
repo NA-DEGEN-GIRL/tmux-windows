@@ -1,5 +1,7 @@
 #!/bin/sh
 
+. ./regress-common.inc
+
 # Exercise screen-redraw.c bidirectional-isolate handling. When the client is
 # UTF-8 and its terminal has the Bidi capability, each drawn span is wrapped in
 # directional isolate characters (U+2066 .. U+2069) so a bidi terminal does not
@@ -17,8 +19,8 @@ LC_ALL=C.UTF-8
 export TERM LC_ALL
 
 [ -z "$TEST_TMUX" ] && TEST_TMUX=$(readlink -f ../tmux)
-TMUX="$TEST_TMUX -Ltest -f/dev/null"
-TMUX2="$TEST_TMUX -Ltest2 -f/dev/null"
+TMUX="$TEST_TMUX -LtestA$$ -f/dev/null"
+TMUX2="$TEST_TMUX -LtestB$$ -f/dev/null"
 RESULTS=screen-redraw-results
 
 TMP=$(mktemp)
@@ -31,15 +33,27 @@ fail() {
 }
 
 compare() {
-	sleep 1
-	$TMUX capturep -p >$TMP || exit 1
 	if [ -n "$GENERATE" ]; then
-		cp $TMP "$RESULTS/$1.result" || exit 1
+		sleep 1
+		$TMUX capturep -p >"$TMP" || exit 1
+		cp "$TMP" "$RESULTS/$1.result" || exit 1
 		echo "generated $1"
 	else
-		cmp -s $TMP "$RESULTS/$1.result" || \
-			fail "scene $1 differs from $RESULTS/$1.result"
+		wait_until capture_matches_file "$RESULTS/$1.result" "$TMP" $TMUX capturep -p ||
+		    fail "scene $1 differs from $RESULTS/$1.result"
 	fi
+}
+
+wait_for_pane() {
+	wait_for_text "$2" $TMUX2 capturep -p -t "$1" ||
+		fail "pane $1 did not contain: $2"
+}
+
+attach_scene() {
+	# Start with a fresh outer screen and attach only after the complete
+	# scene exists, so it receives one initial redraw.
+	$TMUX respawnp -k "$TMUX2 attach" || exit 1
+	wait_for_clients 1 $TMUX2 || fail "inner client did not attach"
 }
 
 new_scene() {
@@ -63,17 +77,19 @@ $TMUX new -d -x40 -y12 || exit 1
 $TMUX set -g status off || exit 1
 $TMUX set -g window-size manual || exit 1
 $TMUX set -g default-terminal "tmux-256color" || exit 1
-$TMUX send -l "$TMUX2 attach" || exit 1
-$TMUX send Enter || exit 1
-sleep 1
 
 # Single pane: content is wrapped in isolates.
 new_scene
+wait_for_pane ':.0' 'BIDI-RIGHT 67890'
+attach_scene
 compare bidi-single
 
 # Two panes: borders and both panes are isolated.
 new_scene
 $TMUX2 splitw -h "$C" || exit 1
+wait_for_pane ':.0' 'BIDI-RIGHT 67890'
+wait_for_pane ':.1' 'BIDI-PANE 67890'
+attach_scene
 compare bidi-split
 
 exit 0

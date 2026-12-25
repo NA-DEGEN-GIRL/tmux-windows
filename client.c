@@ -1,4 +1,4 @@
-/* $OpenBSD$ */
+/* $OpenBSD: client.c,v 1.172 2026/12/17 09:36:05 nicm Exp $ */
 
 /*
  * Copyright (c) 2007 Nicholas Marriott <nicholas.marriott@gmail.com>
@@ -203,7 +203,7 @@ failed:
 #else
 	struct sockaddr_un	sa;
 	size_t			size;
-	int			fd, lockfd = -1, locked = 0;
+	int			fd, lockfd = -1, locked = 0, saved_errno;
 	char		       *lockfile = NULL;
 
 	memset(&sa, 0, sizeof sa);
@@ -221,8 +221,9 @@ retry:
 
 	log_debug("trying connect");
 	if (connect(fd, (struct sockaddr *)&sa, sizeof sa) == -1) {
-		log_debug("connect failed: %s", strerror(errno));
-		if (errno != ECONNREFUSED && errno != ENOENT)
+		saved_errno = errno;
+		log_debug("connect failed: %s", strerror(saved_errno));
+		if (saved_errno != ECONNREFUSED && saved_errno != ENOENT)
 			goto failed;
 		if (flags & CLIENT_NOSTARTSERVER)
 			goto failed;
@@ -254,8 +255,10 @@ retry:
 		}
 
 		if (lockfd >= 0 && unlink(path) != 0 && errno != ENOENT) {
+			saved_errno = errno;
 			free(lockfile);
 			close(lockfd);
+			errno = saved_errno;
 			return (-1);
 		}
 		fd = server_start(client_proc, flags, base, lockfd, lockfile);
@@ -274,6 +277,7 @@ failed:
 		close(lockfd);
 	}
 	close(fd);
+	errno = saved_errno;
 	return (-1);
 #endif
 }
@@ -337,9 +341,8 @@ client_main(struct event_base *base, int argc, char **argv, uint64_t flags,
 	pid_t			 ppid;
 	enum msgtype		 msg;
 	struct termios		 tio, saved_tio;
-	size_t			 size, linesize = 0;
-	ssize_t			 linelen;
-	char			*line = NULL, **caps = NULL, *cause;
+	size_t			 size;
+	char			**caps = NULL, *cause;
 	u_int			 ncaps = 0;
 	struct args_value	*values;
 
@@ -375,14 +378,14 @@ client_main(struct event_base *base, int argc, char **argv, uint64_t flags,
 	proc_set_signals(client_proc, client_signal);
 
 	/* Save the flags. */
-	client_flags = flags;
+	client_flags = flags|CLIENT_WRITE_ACK;
 	log_debug("flags are %#llx", (unsigned long long)client_flags);
 
 	/* Initialize the client socket and start the server. */
 #ifdef HAVE_SYSTEMD
 	if (systemd_activated()) {
 		/* socket-based activation, do not even try to be a client. */
-		fd = server_start(client_proc, flags, base, 0, NULL);
+		fd = server_start(client_proc, flags, base, -1, NULL);
 	} else
 #endif
 	fd = client_connect(base, socket_path, client_flags);
@@ -492,6 +495,7 @@ client_main(struct event_base *base, int argc, char **argv, uint64_t flags,
 			    strerror(errno));
 			return (1);
 		}
+		memcpy(&tio, &saved_tio, sizeof tio);
 		cfmakeraw(&tio);
 		tio.c_iflag = ICRNL|IXANY;
 		tio.c_oflag = OPOST|ONLCR;
@@ -574,11 +578,6 @@ client_main(struct event_base *base, int argc, char **argv, uint64_t flags,
 		client_exec(client_execshell, client_execcmd);
 	}
 
-	/* Restore streams to blocking. */
-	setblocking(STDIN_FILENO, 1);
-	setblocking(STDOUT_FILENO, 1);
-	setblocking(STDERR_FILENO, 1);
-
 	/* Print the exit message, if any, and exit. */
 	if (client_attached) {
 		if (client_exitreason != CLIENT_EXIT_NONE)
@@ -597,19 +596,8 @@ client_main(struct event_base *base, int argc, char **argv, uint64_t flags,
 		else
 			printf("%%exit\n");
 		fflush(stdout);
-		if (client_flags & CLIENT_CONTROL_WAITEXIT) {
-#ifdef _WIN32
-			setvbuf(stdin, NULL, _IOLBF, BUFSIZ);
-#else
-			setvbuf(stdin, NULL, _IOLBF, 0);
-#endif
-			for (;;) {
-				linelen = getline(&line, &linesize, stdin);
-				if (linelen <= 1)
-					break;
-			}
-			free(line);
-		}
+		if (client_flags & CLIENT_CONTROL_WAITEXIT)
+			control_wait_exit(STDIN_FILENO);
 		if (client_flags & CLIENT_CONTROLCONTROL) {
 			printf("\033\\");
 			fflush(stdout);
@@ -617,6 +605,12 @@ client_main(struct event_base *base, int argc, char **argv, uint64_t flags,
 		}
 	} else if (client_exitreason != CLIENT_EXIT_NONE)
 		fprintf(stderr, "%s\n", client_exit_message());
+
+	/* Restore the streams to blocking. */
+	setblocking(STDIN_FILENO, 1);
+	setblocking(STDOUT_FILENO, 1);
+	setblocking(STDERR_FILENO, 1);
+
 	return (client_exitval);
 }
 
@@ -1303,8 +1297,13 @@ client_signal(int sig)
 		}
 #endif
 	} else if (!client_attached) {
-		if (sig == SIGTERM || sig == SIGHUP)
+		if (sig == SIGINT && (client_flags & CLIENT_CONTROL))
+			return;
+		if (sig == SIGINT || sig == SIGTERM || sig == SIGHUP) {
+			if (~client_flags & CLIENT_CONTROL)
+				client_exitval = 1;
 			proc_exit(client_proc);
+		}
 	} else {
 		switch (sig) {
 		case SIGHUP:
@@ -1344,9 +1343,18 @@ client_signal(int sig)
 /* Callback for file write error or close. */
 static void
 client_file_check_cb(__unused struct client *c, __unused const char *path,
-    __unused int error, __unused int closed, __unused struct evbuffer *buffer,
+    int error, __unused int closed, __unused struct evbuffer *buffer,
     __unused void *data)
 {
+	if (error != 0 &&
+	    !client_attached &&
+	    (~client_flags & CLIENT_CONTROL)) {
+		if (error != EPIPE)
+			client_exitval = 1;
+		client_exitflag = 1;
+		proc_exit(client_proc);
+		return;
+	}
 	if (client_exitflag)
 		client_exit();
 }
@@ -1404,11 +1412,15 @@ client_dispatch_wait(struct imsg *imsg)
 	ssize_t		 datalen;
 	static int	 pledge_applied;
 
+	if (imsg->hdr.type == MSG_HELLO) {
+		if (imsg->hdr.len != IMSG_HEADER_SIZE)
+			fatalx("bad MSG_HELLO size");
+		return;
+	}
+
 	/*
 	 * "sendfd" is no longer required once all of the identify messages
-	 * have been sent. We know the server won't send us anything until that
-	 * point (because we don't ask it to), so we can drop "sendfd" once we
-	 * get the first message from the server.
+	 * have been sent. Drop it on the first message other than MSG_HELLO.
 	 */
 	if (!pledge_applied) {
 		if (pledge(
@@ -1495,6 +1507,9 @@ client_dispatch_wait(struct imsg *imsg)
 	case MSG_OLDSTDOUT:
 		fprintf(stderr, "server version is too old for client\n");
 		proc_exit(client_proc);
+		break;
+	default:
+		log_debug("unknown message type %u", imsg->hdr.type);
 		break;
 	}
 }
@@ -1596,6 +1611,9 @@ client_dispatch_attached(struct imsg *imsg)
 		system(data);
 #endif
 		proc_send(client_peer, MSG_UNLOCK, -1, NULL, 0);
+		break;
+	default:
+		log_debug("unknown message type %u", imsg->hdr.type);
 		break;
 	}
 }

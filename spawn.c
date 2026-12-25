@@ -1,4 +1,4 @@
-/* $OpenBSD$ */
+/* $OpenBSD: spawn.c,v 1.63 2026/12/15 14:44:09 nicm Exp $ */
 
 /*
  * Copyright (c) 2019 Nicholas Marriott <nicholas.marriott@gmail.com>
@@ -77,6 +77,45 @@ spawn_log(const char *from, struct spawn_context *sc)
 	log_debug("%s: s=$%u %s idx=%d", from, s->id, tmp, sc->idx);
 }
 
+static void
+spawn_fire_pane_created(struct spawn_context *sc, struct window_pane *wp)
+{
+	struct event_payload	*ep;
+	struct cmd_find_state	 fs;
+	char			*cmd = NULL;
+	const char		*cwd = wp->cwd;
+
+	ep = event_payload_create();
+	cmd_find_from_winlink_pane(&fs, sc->wl, wp, 0);
+	event_payload_set_target(ep, &fs);
+	event_payload_set_session(ep, "session", sc->s);
+	event_payload_set_window(ep, "window", wp->window);
+	event_payload_set_int(ep, "window_index", sc->wl->idx);
+	event_payload_set_pane(ep, "pane", wp);
+
+	if (wp->argc != 0)
+		cmd = cmd_stringify_argv(wp->argc, wp->argv);
+	if (cmd != NULL && *cmd != '\0')
+		event_payload_set_string(ep, "pane_command", "%s", cmd);
+	else if (wp->shell != NULL)
+		event_payload_set_string(ep, "pane_command", "%s", wp->shell);
+	free(cmd);
+
+	if (cwd != NULL)
+		event_payload_set_string(ep, "pane_current_path", "%s", cwd);
+
+	if (sc->flags & SPAWN_EMPTY)
+		event_payload_set_int(ep, "created_empty", 1);
+	else
+		event_payload_set_int(ep, "created_empty", 0);
+	if (sc->flags & SPAWN_RESPAWN)
+		event_payload_set_int(ep, "created_respawn", 1);
+	else
+		event_payload_set_int(ep, "created_respawn", 0);
+
+	events_fire("pane-created", ep);
+}
+
 struct winlink *
 spawn_window(struct spawn_context *sc, char **cause)
 {
@@ -107,10 +146,11 @@ spawn_window(struct spawn_context *sc, char **cause)
 			}
 		}
 
+		window_unzoom(w, 1);
 		sc->wp0 = TAILQ_FIRST(&w->panes);
 		TAILQ_REMOVE(&w->panes, sc->wp0, entry);
 
-		layout_free(w);
+		layout_free(w, 0);
 		window_destroy_panes(w);
 
 		TAILQ_INSERT_HEAD(&w->panes, sc->wp0, entry);
@@ -133,11 +173,11 @@ spawn_window(struct spawn_context *sc, char **cause)
 		}
 		if (wl != NULL) {
 			/*
-			 * Can't use session_detach as it will destroy session
-			 * if this makes it empty.
+			 * Can't use session_detach as it won't detach the only
+			 * window.
 			 */
 			wl->flags &= ~WINLINK_ALERTFLAGS;
-			notify_session_window("window-unlinked", s, wl->window);
+			events_fire_winlink("window-unlinked", wl);
 			winlink_stack_remove(&s->lastw, wl);
 			winlink_remove(&s->windows, wl);
 			killed = 1;
@@ -195,12 +235,13 @@ spawn_window(struct spawn_context *sc, char **cause)
 	/* Set the name of the new window. */
 	if (~sc->flags & SPAWN_RESPAWN) {
 		free(w->name);
-		if (sc->name == NULL || *sc->name == '\0')
+		if (sc->name == NULL)
 			w->name = default_window_name(w);
 		else {
 			w->name = xstrdup(sc->name);
 			options_set_number(w->options, "automatic-rename", 0);
 		}
+		window_set_fill_cells(w);
 	}
 
 	/* Switch to the new window if required. */
@@ -208,8 +249,10 @@ spawn_window(struct spawn_context *sc, char **cause)
 		session_select(s, sc->wl->idx);
 
 	/* Fire notification if new window. */
-	if (~sc->flags & SPAWN_RESPAWN)
-		notify_session_window("window-linked", s, w);
+	if (~sc->flags & SPAWN_RESPAWN) {
+		events_fire_window("window-created", w);
+		events_fire_winlink("window-linked", sc->wl);
+	}
 
 	session_group_synchronize_from(s);
 	return (sc->wl);
@@ -219,7 +262,7 @@ struct window_pane *
 spawn_pane(struct spawn_context *sc, char **cause)
 {
 	struct cmdq_item	 *item = sc->item;
-	struct client		 *c;
+	struct client		 *c, *loop;
 	struct session		 *s = sc->s;
 	struct session		 *ts;
 	struct window		 *w = sc->wl->window;
@@ -250,6 +293,17 @@ spawn_pane(struct spawn_context *sc, char **cause)
 	}
 
 	spawn_log(__func__, sc);
+
+	if (sc->flags & SPAWN_MODAL) {
+		if (~sc->flags & SPAWN_FLOATING) {
+			xasprintf(cause, "modal pane must be floating");
+			return (NULL);
+		}
+		if (w->modal != NULL) {
+			xasprintf(cause, "window already has a modal pane");
+			return (NULL);
+		}
+	}
 
 	/*
 	 * Work out the current working directory. If respawning, use
@@ -285,25 +339,41 @@ spawn_pane(struct spawn_context *sc, char **cause)
 			free(cwd);
 			return (NULL);
 		}
-		if (sc->wp0->fd != -1) {
+		if (sc->wp0->event != NULL) {
 			bufferevent_free(sc->wp0->event);
+			sc->wp0->event = NULL;
+		}
+		if (sc->wp0->fd != -1) {
+			window_pane_utmp_remove(sc->wp0);
 #ifdef _WIN32
 			/* This also kills the old process tree. */
-			if (sc->wp0->win32_pty != NULL)
-				win32_pty_close(sc->wp0->win32_pty);
-			else
-				closesocket((SOCKET)sc->wp0->fd);
-			sc->wp0->win32_pty = NULL;
-			sc->wp0->event = NULL;
-			sc->wp0->fd = -1;
+			window_pane_close_pty(sc->wp0);
 #else
 			close(sc->wp0->fd);
 #endif
+			sc->wp0->fd = -1;
 		}
 		window_pane_reset_mode_all(sc->wp0);
+		window_pane_clear_program_status(sc->wp0, 1);
 		screen_reinit(&sc->wp0->base);
-		input_free(sc->wp0->ictx);
-		sc->wp0->ictx = NULL;
+		if (sc->wp0->ictx != NULL) {
+			input_free(sc->wp0->ictx);
+			sc->wp0->ictx = NULL;
+		}
+
+		/*
+		 * The old buffer is gone and the new one starts empty, so
+		 * offsets into the old buffer no longer mean anything. Reset
+		 * them, and drop output control clients still had queued.
+		 */
+		sc->wp0->offset.used = 0;
+		sc->wp0->base_offset = 0;
+		sc->wp0->pipe_offset.used = 0;
+		TAILQ_FOREACH(loop, &clients, entry) {
+			if (loop->flags & CLIENT_CONTROL)
+				control_reset_pane(loop, sc->wp0);
+		}
+
 		new_wp = sc->wp0;
 		new_wp->flags &= ~(PANE_STATUSREADY|PANE_STATUSDRAWN);
 	} else {
@@ -334,7 +404,9 @@ spawn_pane(struct spawn_context *sc, char **cause)
 	 * directory.
 	 */
 	if (sc->argc == 0 && (~sc->flags & SPAWN_RESPAWN)) {
-		cmd = options_get_string(s->options, "default-command");
+		cmd = options_get_string(w->options, "window-default-command");
+		if (cmd == NULL || *cmd == '\0')
+			cmd = options_get_string(s->options, "default-command");
 		if (cmd != NULL && *cmd != '\0') {
 			argc = 1;
 			argv = (char **)&cmd;
@@ -417,10 +489,13 @@ spawn_pane(struct spawn_context *sc, char **cause)
 	/* If the command is empty, don't fork a child process. */
 	if (sc->flags & SPAWN_EMPTY) {
 		new_wp->flags |= PANE_EMPTY;
+		new_wp->pid = 0;
+		*new_wp->tty = '\0';
 		new_wp->base.mode &= ~MODE_CURSOR;
 		new_wp->base.mode |= MODE_CRLF;
 		goto complete;
 	}
+	new_wp->flags &= ~PANE_EMPTY;
 
 #ifdef _WIN32
 	{
@@ -442,6 +517,7 @@ spawn_pane(struct spawn_context *sc, char **cause)
 		}
 		sp.env = child;
 		sp.cwd = new_wp->cwd;
+		sp.title = new_wp->base.title;
 
 		pty = win32_pty_spawn(&sp, ws.ws_col, ws.ws_row, &new_wp->pid,
 		    &cp);
@@ -463,8 +539,8 @@ spawn_pane(struct spawn_context *sc, char **cause)
 				new_wp->pid = -1;
 				new_wp->status = 127 << 8;
 				new_wp->flags |= PANE_STATUSREADY;
-				new_wp->ictx = input_init(new_wp, NULL,
-				    &new_wp->palette, NULL);
+				new_wp->ictx = input_init(new_wp,
+				    &new_wp->palette);
 				new_wp->base.mode &= ~MODE_CURSOR;
 				window_pane_wait_finish(new_wp);
 				spawn_editor_finish(new_wp);
@@ -481,19 +557,23 @@ spawn_pane(struct spawn_context *sc, char **cause)
 	}
 #else
 	/* Store current working directory and change to new one. */
-	if (getcwd(path, sizeof path) != NULL) {
-		if (chdir(new_wp->cwd) == 0)
-			actual_cwd = new_wp->cwd;
-		else if (home != NULL && chdir(home) == 0)
-			actual_cwd = home;
-		else if (chdir("/") == 0)
-			actual_cwd = "/";
-	}
+	if (getcwd(path, sizeof path) == NULL)
+		strlcpy(path, "/", sizeof path);
+	if (chdir(new_wp->cwd) == 0)
+		actual_cwd = new_wp->cwd;
+	else if (home != NULL && chdir(home) == 0)
+		actual_cwd = home;
+	else if (chdir("/") == 0)
+		actual_cwd = "/";
 
 	/* Fork the new process. */
 	new_wp->pid = fdforkpty(ptm_fd, &new_wp->fd, new_wp->tty, NULL, &ws);
 	if (new_wp->pid == -1) {
 		xasprintf(cause, "fork failed: %s", strerror(errno));
+		if (actual_cwd != NULL &&
+		    chdir(path) != 0 &&
+		    (home == NULL || chdir(home) != 0))
+			chdir("/");
 		new_wp->fd = -1;
 		if (~sc->flags & SPAWN_RESPAWN) {
 			server_client_remove_pane(new_wp);
@@ -596,34 +676,35 @@ spawn_pane(struct spawn_context *sc, char **cause)
 #endif /* !_WIN32 */
 
 complete:
-#ifdef HAVE_UTEMPTER
-	if (~new_wp->flags & PANE_EMPTY) {
-		xasprintf(&cp, "tmux(%lu).%%%u", (long)getpid(), new_wp->id);
-		utempter_add_record(new_wp->fd, cp);
-		kill(getpid(), SIGCHLD);
-		free(cp);
-	}
-#endif
-
 	new_wp->flags &= ~PANE_EXITED;
+	window_pane_utmp_add(new_wp);
 
 #ifndef _WIN32
 	sigprocmask(SIG_SETMASK, &oldset, NULL);
 #endif
 	window_pane_set_event(new_wp);
-
 	environ_free(child);
+	spawn_fire_pane_created(sc, new_wp);
 
 	if (sc->flags & SPAWN_RESPAWN)
 		return (new_wp);
-	if ((~sc->flags & SPAWN_DETACHED) || w->active == NULL) {
+	if (sc->flags & SPAWN_MODAL) {
+		w->modal_last = w->active;
+		w->modal = new_wp;
+		window_redraw_active_switch(w, new_wp, 1);
+		if (sc->flags & SPAWN_NONOTIFY)
+			window_set_active_pane(w, new_wp, 0);
+		else
+			window_set_active_pane(w, new_wp, 1);
+	} else if (((~sc->flags & SPAWN_DETACHED) || w->active == NULL) &&
+	    w->modal == NULL) {
 		if (sc->flags & SPAWN_NONOTIFY)
 			window_set_active_pane(w, new_wp, 0);
 		else
 			window_set_active_pane(w, new_wp, 1);
 	}
 	if (~sc->flags & SPAWN_NONOTIFY)
-		notify_window("window-layout-changed", w);
+		events_fire_window("window-layout-changed", w);
 	return (new_wp);
 }
 
@@ -771,7 +852,7 @@ spawn_editor_finish(struct window_pane *wp)
 
 struct spawn_editor_state *
 spawn_editor(struct client *c, const char *buf, size_t len,
-    spawn_finish_edit_cb cb, void *arg)
+    const char *editor, spawn_finish_edit_cb cb, void *arg)
 {
 	struct spawn_editor_state	*es;
 	struct spawn_context		 sc = { 0 };
@@ -780,6 +861,7 @@ spawn_editor(struct client *c, const char *buf, size_t len,
 	struct window			*w = wl->window;
 	struct window_pane		*wp;
 	struct layout_cell		*lc;
+	struct layout_geometry		 lg;
 	struct environ			*env;
 	FILE				*f;
 	char				*cmd, *cause = NULL;
@@ -790,11 +872,13 @@ spawn_editor(struct client *c, const char *buf, size_t len,
 #else
 	char				 path[] = _PATH_TMP "tmux.XXXXXXXX";
 #endif
-	const char			*editor;
 	int				 fd;
-	u_int				 px, py, sx, sy;
 
-	editor = options_get_string(global_options, "editor");
+	if (w->modal != NULL)
+		return (NULL);
+
+	if (editor == NULL)
+		editor = options_get_string(global_options, "editor");
 #ifdef _WIN32
 	/* Use the user's temporary directory (%TEMP%), as UTF-8. */
 	n = GetTempPathW(nitems(wtmpdir), wtmpdir);
@@ -832,13 +916,14 @@ spawn_editor(struct client *c, const char *buf, size_t len,
 	es->crlf = (len != 0 && memchr(buf, '\r', len) != NULL);
 #endif
 
-	sx = w->sx * 9 / 10;
-	sy = w->sy * 9 / 10;
-	px = w->sx / 2 - sx / 2;
-	py = w->sy / 2 - sy / 2;
-	window_push_zoom(w, 1, 0);
-	lc = layout_floating_pane(w, NULL, sx, sy, px, py);
+	lg.sx = w->sx * 9 / 10;
+	lg.sy = w->sy * 9 / 10;
+	lg.xoff = w->sx / 2 - lg.sx / 2;
+	lg.yoff = w->sy / 2 - lg.sy / 2;
+	window_push_zoom(w, 0, 1);
+	lc = layout_floating_pane(w, NULL, &lg);
 	if (lc == NULL) {
+		window_pop_zoom(w);
 		spawn_editor_free(es);
 		return (NULL);
 	}
@@ -863,16 +948,18 @@ spawn_editor(struct client *c, const char *buf, size_t len,
 #else
 	sc.cwd = _PATH_TMP;
 #endif
-	sc.flags = SPAWN_FLOATING;
+	sc.flags = SPAWN_FLOATING|SPAWN_MODAL|SPAWN_ALWAYSONTOP;
 
 	wp = spawn_pane(&sc, &cause);
 	free(cmd);
 	environ_free(env);
 	if (wp == NULL) {
 		free(cause);
+		window_pop_zoom(w);
 		spawn_editor_free(es);
 		return (NULL);
 	}
+	window_pop_zoom(w);
 	options_set_number(wp->options, "remain-on-exit", 0);
 	es->pid = wp->pid;
 	wp->editor = es;

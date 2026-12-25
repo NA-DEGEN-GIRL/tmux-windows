@@ -39,12 +39,14 @@ Most items below have a regression test (see Regression Tests).
 ### Jobs and shells
 
 - **Jobs**: `run-shell` (and `-b`), `if-shell`, `#()` in formats,
-  `pipe-pane` (`-I` and `-O`, with end of file when the pipe is closed),
-  `copy-pipe` and popups (`display-popup`, `-E` closes when the command
-  exits) work and no longer crash the server. A job's standard handles are
-  anonymous pipes bridged to a socket pair by threads, and jobs are started
-  on a thread so a slow `CreateProcess` does not stall the event loop.
-  `run-shell` output is split on CRLF, so lines have no stray `\r`.
+  `pipe-pane` (`-I` and `-O`, with end of file when the pipe is closed) and
+  `copy-pipe` work and no longer crash the server. A job's standard handles
+  are anonymous pipes bridged to a socket pair by threads, and jobs are
+  started on a thread so a slow `CreateProcess` does not stall the event
+  loop. `run-shell` output is split on CRLF, so lines have no stray `\r`.
+- **Popups**: `display-popup` makes a modal floating pane, so what is said
+  about panes here is true of popups too. The command waits for the popup
+  and exits with the status of its program, as `split-window -W` does.
 - **default-shell** may be `cmd.exe`, Git Bash (`bin\bash.exe` or
   `usr\bin\bash.exe`), `pwsh.exe`, `powershell.exe` or another shell, given
   as a Windows path to an existing program. cmd.exe gets
@@ -182,7 +184,13 @@ Most items below have a regression test (see Regression Tests).
 ### Pane information
 
 `#{pane_current_command}`, `#{pane_current_path}` and `automatic-rename`
-work for cmd.exe, PowerShell and Git Bash panes; see Pane Command And Path.
+work for cmd.exe, PowerShell and Git Bash panes, and `#{pane_path}` for
+shells that report their directory; see Pane Command And Path.
+
+`#{pane_title}` is the path of the pane's program until that sets a title,
+because Windows gives a console this title. A title given with `-T` or
+`select-pane -T` stays instead of it, until the program sets one of its own
+(with `allow-set-title off` it cannot).
 
 ### Terminal features
 
@@ -192,10 +200,15 @@ work for cmd.exe, PowerShell and Git Bash panes; see Pane Command And Path.
   (bracketed paste, cursor colour and style, clipboard, focus, hyperlinks,
   mouse, overline, progress bar, strikethrough, synchronized output, title,
   underline styles) and other terminals from `TERM_PROGRAM`.
+- **Terminal answers**: the console answers some of the questions tmux asks
+  when a client attaches itself, before the terminal behind it has answered
+  the others. So on Windows the primary device attributes do not end the
+  wait for answers, and a late one is not typed into the pane.
 - The built-in capability table includes `Ms` (OSC 52), so
   `set-clipboard on` sends copies to the terminal with OSC 52; `Ss`/`Se`
-  (cursor style) and `Cs`/`Cr` (cursor colour); `kmous`, so `mouse on`
-  enables mouse reporting; and `Hls` (OSC 8 hyperlinks with `id=`).
+  (cursor style) and `Cs`/`Cr` (cursor colour); `kmous`, so `mouse`, which
+  is on by default, enables mouse reporting; and `Hls` (OSC 8 hyperlinks
+  with `id=`).
 - **Regular expressions** (`#{s/...}`, `#{m/r:...}`, copy mode search) use
   a vendored copy of musl's POSIX regex engine (TRE) working on UTF-8 code
   points: alternation, groups, intervals, anchors, character classes and
@@ -350,10 +363,15 @@ directory. Limits of this approximation:
 - A shell that reads a command's output itself, such as bash running
   `$(command)`, may show as the shell while that command writes output.
 
-The path is the working directory of that process. PowerShell's
-`Set-Location` does not change the process working directory, so add this to
-the PowerShell profile (PowerShell 7.2+) for `#{pane_current_path}`, and
-`split-window -c "#{pane_current_path}"`, to follow `cd`:
+The path is the working directory of that process. A shell can also report
+its directory itself with OSC 7 or, as the prompts in Windows Terminal's
+documentation do, with OSC 9;9: `#{pane_path}` is then a URL such as
+`file://host/C:/dir`, or `file://server/share` for a network path.
+
+PowerShell's `Set-Location` does not change the process working directory,
+so add this to the PowerShell profile (PowerShell 7.2+) for
+`#{pane_current_path}`, and `split-window -c "#{pane_current_path}"`, to
+follow `cd`:
 
 ```powershell
 $ExecutionContext.InvokeCommand.LocationChangedAction = {
@@ -374,21 +392,24 @@ $ExecutionContext.InvokeCommand.LocationChangedAction = {
 | `server.c` | `win32_ipc_create_server()`; asynchronous authentication with a deadline and a bound on pending connections; bounded pending TTY queue; `exit-empty` for auto-started servers |
 | `server-client.c` | tty channel matching; `MSG_RESIZE`; nested client check by pane ancestry; "not a terminal" for clients without a console |
 | `spawn.c` | Panes through `win32_spawn` and ConPTY; one argument is a shell command, more are run directly; undoing what was done if the program does not start |
-| `job.c` | Jobs through `win32_process_spawn()` (pipes bridged to sockets) and ConPTY for PTY jobs (popups) |
+| `job.c` | Jobs through `win32_process_spawn()` (pipes bridged to sockets) |
 | `file.c` | Client file I/O through reader threads and synchronous writes; UTF-8 paths; binary mode |
 | `cmd-source-file.c` | Wildcards through `win32_glob()` |
 | `proc.c` | Signal pipe integration; `closesocket` |
 | `names.c`, `osdep-windows.c` | Foreground process and working directory from the pseudoconsole; shared `automatic-rename` timer; Windows command lines in `parse_window_name` |
 | `compat/imsg-buffer.c` | Gathered `WSASend` that drains only what was sent; `WSAGetLastError()` for Winsock errors |
 | `tty.c`, `tty-term.c`, `tty-features.c` | Built-in capabilities; `fnmatch` for `terminal-features`; features from `WT_SESSION`/`TERM_PROGRAM`; the client owns its console modes |
-| `utf8.c`, `compat.h`, `tmux.h`, `input-keys.c`, `key-string.c` | 32-bit `utf8_wchar` and tmux's own UTF-8 decoder and encoder |
+| `tty-keys.c` | The primary device attributes do not mark the end of the terminal's answers |
+| `utf8.c` | tmux's own UTF-8 decoder and encoder |
+| `tmux.h`, `input-keys.c` | Key codes whose types fit in the 32-bit enumerations of MSVC |
+| `input.c` | OSC 9;9 with Windows paths; the title a console starts with does not replace one the user has given |
 | `cmd-parse.y` | CRLF line endings and a UTF-8 byte order mark |
 | `control.c` | Control mode over the tty channel; CR before LF dropped |
 | `cmd-run-shell.c`, `cmd-pipe-pane.c` | CRLF output lines; pipe-pane standard handles for `-I`/`-O` |
 | `window.c`, `server-fn.c` | Wait for pane output end of file before destroying a pane; ConPTY cleanup |
 | `screen.c` | `screen_resize_console()`: resize a pane like its pseudo console, so that no lines are lost |
 | `environ.c` | Case-insensitive variable names |
-| `regsub.c` | Anchored and empty matches |
+| `regsub.c` | Steps over whole UTF-8 characters |
 
 ### Minor Changes (conditional includes and guards)
 
@@ -454,16 +475,16 @@ CI runs `ctest -L unit`, which selects all three.
 | `win32-has-session.sh` | Port of upstream `has-session-return.sh` exit codes |
 | `win32-layout.sh` (7 tests) | Pane geometry after splits and layouts |
 | `win32-history.sh` | Lines printed in a pane are neither lost nor repeated when it is resized, split, or resized in the alternate screen |
-| `win32-control-client.sh` (7 tests) | A control client with piped stdin runs or fails promptly, then the upstream control-client pane operations |
-| `win32-attach.sh` | Unique client names, suspend-client, lock-command, console restore on detach, `detach-client -P` (and sparing a parent off the console), the nested session guard, control mode from pipes (with CRLF) and from a console |
+| `win32-control-client.sh` (8 tests) | A control client with piped stdin runs or fails promptly, the upstream control-client pane operations, the `wait-exit` client flag |
+| `win32-attach.sh` | Unique client names, late answers of the terminal, suspend-client, lock-command, console restore on detach, `detach-client -P` (and sparing a parent off the console), the nested session guard, control mode from pipes (with CRLF) and from a console |
 | `win32-ipc.sh` | `-f`/`-v` and non-ASCII arguments reaching an auto-started server, silent or bad connections, many concurrent clients, concurrent server start, piped clients and attach, dying servers, `-D` servers staying, label checks, refusing foreign pipes, Node with piped stdio, the TTY queue limit, a busy server, removing empty logs |
 | `win32-files.sh` | `load-buffer`/`save-buffer`/`show-buffer`/`source-file` with files, `-` and pipes, `source -n`, non-ASCII paths, binary output (no CR), relative, `~`, MSYS style and `\\?\` paths (also for `-f`), `/dev/null`, wildcards, `source-file -q`, configuration files and prompt history in the home directory |
 | `win32-jobs.sh` | `run-shell`, `if-shell` with cmd.exe/Git Bash/PowerShell, `#()`, `pipe-pane`, `copy-pipe`, shell and argument vector quoting, `.cmd` shims, exit status mapping, `tmux -c`, UTF-8 job output, servers started by a job |
-| `win32-process.sh` | Last output and status of exiting panes, Ctrl-C, environment and working directory, handle inheritance, many sequential and concurrent children, idle CPU, process tree kills, `kill-session` time, servers started from a pane |
-| `win32-popup.sh` | `display-popup -E` closing, no leaked console hosts, Ctrl-C and resize in popups, a popup with a program that does not exist, the popup menu (pasting, turning the popup into a pane) |
+| `win32-process.sh` | Last output and status of exiting panes, Ctrl-C (also for a client that is waiting), environment and working directory, handle inheritance, many sequential and concurrent children, idle CPU, process tree kills, `kill-session` time, servers started from a pane |
+| `win32-popup.sh` | `display-popup -E` closing, no leaked console hosts, Ctrl-C and resize in popups, a popup with a program that does not exist, pasting, `display-popup -T` and `-C`, exit statuses of popups and `split-window -W` |
 | `win32-text.sh` | strftime, regex, fnmatch, widths, copy mode search, non-ASCII `send-keys`, and through a nested client: terminal features, mouse, cursor style and colour, OSC 52, the buffer editor |
 | `win32-unicode.sh` (8 tests) | Korean option values, names, `send-keys -l` (also outside the BMP), `-e`, `-c`, a non-ANSI install directory, and (with `mt.exe`) a copy of `tmux.exe` without the UTF-8 code page |
-| `win32-pane-info.sh` | `pane_current_command`, `automatic-rename` and `pane_current_path` for Git Bash, cmd.exe and PowerShell, background commands, programs with shells of their own, Windows command line names |
+| `win32-pane-info.sh` | `pane_current_command`, `automatic-rename` and `pane_current_path` for Git Bash, cmd.exe and PowerShell, background commands, programs with shells of their own, Windows command line names, `pane_path` from OSC 9;9, `pane_title` |
 | `win32-install.sh` | `install-user.ps1` with a scratch install directory and registry key, under Windows PowerShell and pwsh |
 
 Note: The tests use `OUT` instead of `TMP` for temp file variables to avoid
@@ -575,6 +596,10 @@ directory in `%PATH%` or run `.\install-user.ps1`.
 `tmux -V` reports the version in `configure.ac` with a `-win32` suffix, or
 `-DTMUX_VERSION=...` when given (release tags set it).
 
+`-DTMUX_ENABLE_IMAGES=ON` builds in upstream's support for SIXEL and Kitty
+images, for which vcpkg installs zlib and libpng as well. It is off by
+default.
+
 `cmd-parse.c` is generated from `cmd-parse.y` by `win32/cmd-parse.cmake`.
 With `win_bison` ([WinFlexBison](https://github.com/lexxmark/winflexbison))
 or `bison` on `PATH` it is generated into the build directory; otherwise the
@@ -588,7 +613,10 @@ when bison was found).
 
 CI builds run automatically on every push to `master` and on pull requests
 via GitHub Actions (`.github/workflows/ci.yml`): Debug and Release, the
-`unit` ctest label and `regress/win32-run-all.sh` against each. Tagged
+`unit` ctest label and `regress/win32-run-all.sh` against each. It also
+builds with images and checks that the committed `cmd-parse.c` is what bison
+makes of `cmd-parse.y`. For pull requests, upstream's
+`.github/workflows/build.yml` builds tmux on Linux and macOS too. Tagged
 releases (`v*`) package the tested Release `tmux.exe` as a zip with its
 SHA256.
 
@@ -610,7 +638,7 @@ too):
 Each line has microsecond-precision timestamps (`epoch.usec`) for profiling:
 
 ```
-1771885428.291080 client started (43248): version next-3.7-win32, ...
+1771885428.291080 client started (43248): version next-3.9-win32, ...
 1771885428.295389 connect failed, starting server
 1771885428.512943 add peer ...: connected
 ```

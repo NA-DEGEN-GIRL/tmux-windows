@@ -1,4 +1,4 @@
-/* $OpenBSD$ */
+/* $OpenBSD: prompt-history.c,v 1.3 2026/12/04 13:27:00 nicm Exp $ */
 
 /*
  * Copyright (c) 2026 Nicholas Marriott <nicholas.marriott@gmail.com>
@@ -90,8 +90,9 @@ void
 prompt_load_history(void)
 {
 	FILE	*f;
-	char	*history_file, *line, *tmp;
-	size_t	 length;
+	char	*history_file, *line = NULL;
+	size_t	 length = 0;
+	ssize_t	 got;
 
 	if ((history_file = prompt_find_history_file()) == NULL)
 		return;
@@ -105,23 +106,13 @@ prompt_load_history(void)
 	}
 	free(history_file);
 
-	for (;;) {
-		if ((line = fgetln(f, &length)) == NULL)
-			break;
-
-		if (length > 0) {
-			if (line[length - 1] == '\n') {
-				line[length - 1] = '\0';
-				prompt_add_typed_history(line);
-			} else {
-				tmp = xmalloc(length + 1);
-				memcpy(tmp, line, length);
-				tmp[length] = '\0';
-				prompt_add_typed_history(tmp);
-				free(tmp);
-			}
-		}
+	while ((got = getline(&line, &length, f)) != -1) {
+		if (got > 0 && line[got - 1] == '\n')
+			line[got - 1] = '\0';
+		if (got > 0)
+			prompt_add_typed_history(line);
 	}
+	free(line);
 	fclose(f);
 }
 
@@ -168,6 +159,13 @@ prompt_up_history(u_int *idx, u_int type)
 
 	if (type >= PROMPT_NTYPES)
 		return (NULL);
+
+	/*
+	 * The history may have shrunk since the index was set (cleared or
+	 * limit lowered by another client), so clamp it.
+	 */
+	if (idx[type] > prompt_hsize[type])
+		idx[type] = prompt_hsize[type];
 	if (prompt_hsize[type] == 0 || idx[type] == prompt_hsize[type])
 		return (NULL);
 	idx[type]++;
@@ -180,6 +178,8 @@ prompt_down_history(u_int *idx, u_int type)
 {
 	if (type >= PROMPT_NTYPES)
 		return ("");
+	if (idx[type] > prompt_hsize[type])
+		idx[type] = prompt_hsize[type];
 	if (prompt_hsize[type] == 0 || idx[type] == 0)
 		return ("");
 	idx[type]--;

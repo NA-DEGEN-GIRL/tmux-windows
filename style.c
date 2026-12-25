@@ -1,4 +1,4 @@
-/* $OpenBSD$ */
+/* $OpenBSD: style.c,v 1.50 2026/12/14 17:11:48 nicm Exp $ */
 
 /*
  * Copyright (c) 2007 Nicholas Marriott <nicholas.marriott@gmail.com>
@@ -41,9 +41,17 @@ static struct style style_default = {
 	STYLE_RANGE_NONE, 0, "",
 
 	STYLE_WIDTH_DEFAULT, 0, STYLE_PAD_DEFAULT,
+	0,
+	0,
 
 	STYLE_DEFAULT_BASE
 };
+
+/*
+ * Global hyperlink set holding the URIs for #[link=...] styles, so a style
+ * only needs to store a small ID rather than the URI itself.
+ */
+static struct hyperlinks	*style_hyperlinks;
 
 /* Set range string. */
 static void
@@ -62,7 +70,7 @@ style_parse(struct style *sy, const struct grid_cell *base, const char *in)
 {
 	struct style	saved;
 	const char	delimiters[] = " ,\n", *errstr;
-	char		tmp[256], *found;
+	char		tmp[MAX_HYPERLINK_URI + 32], *found;
 	int		value;
 	size_t		end;
 	u_int		n;
@@ -91,6 +99,7 @@ style_parse(struct style *sy, const struct grid_cell *base, const char *in)
 			sy->gc.us = base->us;
 			sy->gc.attr = base->attr;
 			sy->gc.flags = base->flags;
+			sy->link = 0;
 		} else if (strcasecmp(tmp, "ignore") == 0)
 			sy->ignore = 1;
 		else if (strcasecmp(tmp, "noignore") == 0)
@@ -101,6 +110,8 @@ style_parse(struct style *sy, const struct grid_cell *base, const char *in)
 			sy->default_type = STYLE_DEFAULT_POP;
 		else if (strcasecmp(tmp, "set-default") == 0)
 			sy->default_type = STYLE_DEFAULT_SET;
+		else if (strcasecmp(tmp, "nl") == 0)
+			sy->nl = 1;
 		else if (strcasecmp(tmp, "nolist") == 0)
 			sy->list = STYLE_LIST_OFF;
 		else if (strncasecmp(tmp, "list=", 5) == 0) {
@@ -234,7 +245,9 @@ style_parse(struct style *sy, const struct grid_cell *base, const char *in)
 		} else if (strcasecmp(tmp, "none") == 0)
 			sy->gc.attr = 0;
 		else if (end > 2 && strncasecmp(tmp, "no", 2) == 0) {
-			if (strcmp(tmp + 2, "attr") == 0)
+			if (strcmp(tmp + 2, "link") == 0)
+				sy->link = 0;
+			else if (strcmp(tmp + 2, "attr") == 0)
 				sy->gc.attr |= GRID_ATTR_NOATTR;
 			else {
 				value = attributes_fromstring(tmp + 2);
@@ -251,17 +264,26 @@ style_parse(struct style *sy, const struct grid_cell *base, const char *in)
 				sy->width = (int)n;
 				sy->width_percentage = 1;
 			} else {
-				n = strtonum(tmp + 6, 0, UINT_MAX, &errstr);
+				n = strtonum(tmp + 6, 0, 1000, &errstr);
 				if (errstr != NULL)
 					goto error;
 				sy->width = (int)n;
 				sy->width_percentage = 0;
 			}
 		} else if (end > 4 && strncasecmp(tmp, "pad=", 4) == 0) {
-			n = strtonum(tmp + 4, 0, UINT_MAX, &errstr);
+			n = strtonum(tmp + 4, 0, 1000, &errstr);
 			if (errstr != NULL)
 				goto error;
 			sy->pad = (int)n;
+		} else if (strncasecmp(tmp, "link=", 5) == 0) {
+			if (tmp[5] == '\0')
+				sy->link = 0;
+			else {
+				if (style_hyperlinks == NULL)
+					style_hyperlinks = hyperlinks_init();
+				sy->link = hyperlinks_put(style_hyperlinks,
+				    tmp + 5, tmp + 5);
+			}
 		} else {
 			if ((value = attributes_fromstring(tmp)) == -1)
 				goto error;
@@ -284,8 +306,8 @@ style_tostring(struct style *sy)
 {
 	struct grid_cell	*gc = &sy->gc;
 	int			 off = 0;
-	const char		*comma = "", *tmp = "";
-	static char		 s[1024];
+	const char		*comma = "", *tmp = "", *uri;
+	static char		 s[MAX_HYPERLINK_URI + 2048];
 	char			 b[21];
 
 	*s = '\0';
@@ -389,13 +411,31 @@ style_tostring(struct style *sy)
 		comma = ",";
 	}
 	if (sy->pad >= 0) {
-		xsnprintf(s + off, sizeof s - off, "%spad=%u", comma,
+		off += xsnprintf(s + off, sizeof s - off, "%spad=%u", comma,
 		    sy->pad);
+		comma = ",";
+	}
+	uri = style_link(sy);
+	if (uri != NULL) {
+		xsnprintf(s + off, sizeof s - off, "%slink=%s", comma, uri);
 		comma = ",";
 	}
 	if (*s == '\0')
 		return ("default");
 	return (s);
+}
+
+/* Get the hyperlink URI for a style, or NULL if it has none. */
+const char *
+style_link(struct style *sy)
+{
+	const char	*uri;
+
+	if (sy->link == 0 || style_hyperlinks == NULL)
+		return (NULL);
+	if (!hyperlinks_get(style_hyperlinks, sy->link, &uri, NULL, NULL))
+		return (NULL);
+	return (uri);
 }
 
 /* Apply a style on top of the given style. */
@@ -535,6 +575,21 @@ style_ranges_get_range(struct style_ranges *srs, u_int x)
 		return (NULL);
 	TAILQ_FOREACH(sr, srs, entry) {
 		if (x >= sr->start && x < sr->end)
+			return (sr);
+	}
+	return (NULL);
+}
+
+/* Get range for position and row from style ranges. */
+struct style_range *
+style_ranges_get_range_at(struct style_ranges *srs, u_int x, u_int y)
+{
+	struct style_range	*sr;
+
+	if (srs == NULL)
+		return (NULL);
+	TAILQ_FOREACH(sr, srs, entry) {
+		if (x >= sr->start && x < sr->end && y == sr->y)
 			return (sr);
 	}
 	return (NULL);

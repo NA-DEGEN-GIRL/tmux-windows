@@ -105,6 +105,23 @@ else
 fi
 C=$(clients)
 
+# 1b. What the terminal answers to the client's questions is not typed into
+# the pane. The console answers some of them itself, before the terminal has
+# answered the others, such as its name.
+V=$($IN -V | tr -d '\r')
+termtype() {
+	[ "$(timeout 10 $IN display -p -c "$C" '#{client_termtype}' \
+	    </dev/null | tr -d '\r')" = "$V" ]
+}
+if ! until_ok termtype; then
+	fail "client did not learn the name of its terminal"
+elif inner_has "$V"; then
+	fail "answers of the terminal typed into the pane: $(timeout 10 \
+	    $IN capture-pane -p -t s </dev/null | grep "$V")"
+else
+	pass "answers of the terminal are not typed into the pane"
+fi
+
 # 2. suspend-client (C-b C-z) does not leave the client frozen.
 timeout 10 $OUT send-keys -t o2 C-b C-z </dev/null
 sleep 1

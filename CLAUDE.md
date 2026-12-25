@@ -79,9 +79,11 @@ committed copy is stale; after editing `cmd-parse.y` run
 ## Test Suite
 
 CI runs `ctest -L unit` and `regress/win32-run-all.sh` against the Debug
-and the Release build. `win32-run-all.sh` runs every `regress/win32-*.sh`
-script (new ones automatically), each with its own server label and a
-timeout (`TMUX_TEST_TIMEOUT`, default 600 s); exit 77 means skipped:
+and the Release build, builds with `-DTMUX_ENABLE_IMAGES=ON` and compares
+`cmd-parse.c` with what bison makes of `cmd-parse.y`. `win32-run-all.sh`
+runs every `regress/win32-*.sh` script (new ones automatically), each with
+its own server label and a timeout (`TMUX_TEST_TIMEOUT`, default 600 s);
+exit 77 means skipped:
 - `win32-basic.sh` — core session/window/pane operations, `SHELL` and `EDITOR` (9 tests)
 - `win32-crash.sh` — commands that used to crash the server, such as starting a program that does not exist
 - `win32-claude-swarm.sh` — multi-pane agent team usage and an agent driver sequence (11 tests)
@@ -91,16 +93,16 @@ timeout (`TMUX_TEST_TIMEOUT`, default 600 s); exit 77 means skipped:
 - `win32-has-session.sh` — exit code validation
 - `win32-layout.sh` — pane dimension verification (7 tests)
 - `win32-history.sh` — no lines are lost or repeated when a pane is resized
-- `win32-control-client.sh` — control mode and complex pane operations (7 tests)
-- `win32-attach.sh` — attached clients: names, suspend, lock, detach -P, nesting, control mode
+- `win32-control-client.sh` — control mode and complex pane operations (8 tests)
+- `win32-attach.sh` — attached clients: names, terminal answers, suspend, lock, detach -P, nesting, control mode
 - `win32-ipc.sh` — client/server IPC: autostart args, auth, concurrency, label checks, foreign pipes
 - `win32-files.sh` — client file I/O (`load-buffer`, `save-buffer`, `source-file`, `source -n`, `-`), forms of path, wildcards, home directory
 - `win32-jobs.sh` — run-shell/if-shell/#()/pipe-pane/copy-pipe, shell quoting, exit status, UTF-8 output
 - `win32-process.sh` — pane processes: last output, Ctrl-C, environment, cwd, process tree kills
-- `win32-popup.sh` — display-popup close, Ctrl-C, resize, a missing program and the popup menu
+- `win32-popup.sh` — display-popup close, Ctrl-C, resize, a missing program, pasting, titles and exit statuses
 - `win32-text.sh` — strftime, regex, fnmatch, widths, terminal features, OSC 52, buffer editor
 - `win32-unicode.sh` — Korean/UTF-8 arguments, names, paths and input (8 tests)
-- `win32-pane-info.sh` — pane_current_command/path and automatic-rename
+- `win32-pane-info.sh` — pane_current_command/path, automatic-rename, pane_path (OSC 9;9) and pane_title
 - `win32-install.sh` — install-user.ps1 against a scratch directory and registry key
 
 ctest also has three native unit tests, `win32-tparm`, `win32-text-unit` and

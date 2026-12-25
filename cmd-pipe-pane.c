@@ -1,4 +1,4 @@
-/* $OpenBSD$ */
+/* $OpenBSD: cmd-pipe-pane.c,v 1.66 2026/11/28 17:19:13 nicm Exp $ */
 
 /*
  * Copyright (c) 2009 Nicholas Marriott <nicholas.marriott@gmail.com>
@@ -47,6 +47,7 @@ static void cmd_pipe_pane_error_callback(struct bufferevent *, short, void *);
 
 const struct cmd_entry cmd_pipe_pane_entry = {
 	.name = "pipe-pane",
+	.description = "Pipe pane input or output to a command.",
 	.alias = "pipep",
 
 	.args = { "IOot:", 0, 1, NULL },
@@ -203,7 +204,9 @@ cmd_pipe_pane_exec(struct cmd *self, struct cmdq_item *item)
 		if (setpgid(0, 0) == -1)
 			_exit(1);
 
-		null_fd = open(_PATH_DEVNULL, O_WRONLY);
+		null_fd = open(_PATH_DEVNULL, O_RDWR);
+		if (null_fd == -1)
+			_exit(1);
 		if (out) {
 			if (dup2(pipe_fd[1], STDIN_FILENO) == -1)
 				_exit(1);
@@ -257,8 +260,12 @@ static void
 cmd_pipe_pane_read_callback(__unused struct bufferevent *bufev, void *data)
 {
 	struct window_pane	*wp = data;
-	struct evbuffer		*evb = wp->pipe_event->input;
+	struct evbuffer		*evb;
 	size_t			 available;
+
+	if (wp->pipe_event == NULL)
+		return;
+	evb = wp->pipe_event->input;
 
 	available = EVBUFFER_LENGTH(evb);
 	log_debug("%%%u pipe read %zu", wp->id, available);

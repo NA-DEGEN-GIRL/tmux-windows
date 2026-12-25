@@ -41,6 +41,9 @@ struct win32_pty {
 	HANDLE			 exit_thread;
 
 	int			 kill;		/* kill the tree when closing */
+
+	char			*start_title;	/* title the console starts with */
+	char			*old_title;	/* title of the pane before that */
 };
 
 static void	win32_pty_destroy(struct win32_pty *);
@@ -206,6 +209,13 @@ win32_pty_spawn(struct win32_spawn *sp, int sx, int sy, pid_t *pid,
 	si.StartupInfo.hStdOutput = INVALID_HANDLE_VALUE;
 	si.StartupInfo.hStdError = INVALID_HANDLE_VALUE;
 
+	/* This is the default title, see win32_pty_keep_title. */
+	si.StartupInfo.lpTitle = sp->app;
+	if (sp->title != NULL) {
+		pty->start_title = win32_from_wide(sp->app);
+		pty->old_title = xstrdup(sp->title);
+	}
+
 	InitializeProcThreadAttributeList(NULL, 1, 0, &size);
 	attrs = xmalloc(size);
 	if (!InitializeProcThreadAttributeList(attrs, 1, 0, &size)) {
@@ -328,6 +338,29 @@ win32_pty_resize(struct win32_pty *pty, int sx, int sy)
 	return (SUCCEEDED(hr) ? 0 : -1);
 }
 
+/*
+ * A console starts with the path of its program as title. The console host
+ * reports that with the first output, whenever that is, and cmd.exe adds the
+ * command to it while it runs one. This must not replace a title which the
+ * user has given the pane since it was started (split-window -T,
+ * display-popup -T or select-pane -T), only a title of the program's own
+ * does. Return if the current title is to be kept.
+ */
+int
+win32_pty_keep_title(struct win32_pty *pty, const char *current,
+    const char *title)
+{
+	if (pty == NULL || pty->start_title == NULL)
+		return (0);
+	if (strstr(title, pty->start_title) == NULL) {
+		free(pty->start_title);
+		pty->start_title = NULL;
+		return (0);
+	}
+	return (strcmp(current, pty->old_title) != 0 &&
+	    strstr(current, pty->start_title) == NULL);
+}
+
 /* Wait for a thread to exit, cancelling blocked I/O if it takes too long. */
 static int
 win32_pty_join(HANDLE thread)
@@ -392,6 +425,8 @@ win32_pty_destroy(struct win32_pty *pty)
 	if (pty->job != NULL)
 		CloseHandle(pty->job);
 	DeleteCriticalSection(&pty->lock);
+	free(pty->start_title);
+	free(pty->old_title);
 	free(pty);
 }
 

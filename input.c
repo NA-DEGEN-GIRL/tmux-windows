@@ -1,4 +1,4 @@
-/* $OpenBSD$ */
+/* $OpenBSD: input.c,v 1.308 2026/12/22 08:55:21 nicm Exp $ */
 
 /*
  * Copyright (c) 2007 Nicholas Marriott <nicholas.marriott@gmail.com>
@@ -29,6 +29,9 @@
 #include <stdlib.h>
 #include <string.h>
 #include <time.h>
+#ifndef _WIN32
+#include <unistd.h>
+#endif
 
 #include "tmux.h"
 
@@ -71,7 +74,7 @@ struct input_request {
 	enum input_end_type		 end;
 
 	int				 idx;
-	void				*data;
+	char				*reply;
 
 	TAILQ_ENTRY(input_request)	 entry;
 	TAILQ_ENTRY(input_request)	 centry;
@@ -102,10 +105,8 @@ struct input_param {
 /* Input parser context. */
 struct input_ctx {
 	struct window_pane	       *wp;
-	struct bufferevent	       *event;
 	struct screen_write_ctx		ctx;
 	struct colour_palette	       *palette;
-	struct client		       *c;
 
 	struct input_cell		cell;
 	struct input_cell		old_cell;
@@ -139,16 +140,20 @@ struct input_ctx {
 #define INPUT_DISCARD 0x1
 #define INPUT_LAST 0x2
 
-	struct input_requests		 requests;
-	u_int				 request_count;
-	struct event			 request_timer;
+	struct input_requests		requests;
+	u_int				request_count;
+	struct event			request_timer;
 
-	/*
-	 * All input received since we were last in the ground state. Sent to
-	 * control clients on connection.
-	 */
-	struct evbuffer			*since_ground;
-	struct event			 ground_timer;
+	/* Input since the last ground state, for capture-pane -P. */
+#define INPUT_GROUND_START 64
+	u_char			       *since_ground_buf;
+	size_t				since_ground_len;
+	size_t				since_ground_space;
+	struct event			ground_timer;
+
+#ifdef ENABLE_IMAGES
+	void				*kitty_state;
+#endif
 };
 
 /* Helper functions. */
@@ -160,15 +165,19 @@ static struct input_request *input_make_request(struct input_ctx *,
 static void	input_free_request(struct input_request *);
 static int	input_add_request(struct input_ctx *, enum input_request_type,
 		    int);
+static int	input_number(char **);
 static int	input_split(struct input_ctx *);
+static size_t	input_csi_parse(struct input_ctx *, const u_char *, size_t);
 static int	input_get(struct input_ctx *, u_int, int, int);
 static void	input_set_state(struct input_ctx *,
 		    const struct input_transition *);
 static void	input_reset_cell(struct input_ctx *);
 static void	input_report_current_theme(struct input_ctx *);
 static void	input_osc_4(struct input_ctx *, const char *);
+static void	input_osc_7(struct input_ctx *, const char *);
 static void	input_osc_8(struct input_ctx *, const char *);
 static void	input_osc_9(struct input_ctx *, const char *);
+static void	input_osc_9_9(struct input_ctx *, const char *);
 static void	input_osc_10(struct input_ctx *, const char *);
 static void	input_osc_11(struct input_ctx *, const char *);
 static void	input_osc_12(struct input_ctx *, const char *);
@@ -178,6 +187,7 @@ static void	input_osc_110(struct input_ctx *, const char *);
 static void	input_osc_111(struct input_ctx *, const char *);
 static void	input_osc_112(struct input_ctx *, const char *);
 static void	input_osc_133(struct input_ctx *, const char *);
+static void	input_osc_7501(struct input_ctx *, const char *);
 
 /* Transition entry/exit handlers. */
 static void	input_clear(struct input_ctx *);
@@ -261,94 +271,53 @@ static const struct input_table_entry input_esc_table[] = {
 
 /* Control (CSI) commands. */
 enum input_csi_type {
-	INPUT_CSI_CBT,
-	INPUT_CSI_CNL,
-	INPUT_CSI_CPL,
-	INPUT_CSI_CUB,
-	INPUT_CSI_CUD,
-	INPUT_CSI_CUF,
-	INPUT_CSI_CUP,
-	INPUT_CSI_CUU,
-	INPUT_CSI_DA,
-	INPUT_CSI_DA_TWO,
-	INPUT_CSI_DCH,
+	INPUT_CSI_UNKNOWN = -1,
+
+	INPUT_CSI_CBT = 'Z',
+	INPUT_CSI_CHA = 'G',
+	INPUT_CSI_CHT = 'I',
+	INPUT_CSI_CNL = 'E',
+	INPUT_CSI_CPL = 'F',
+	INPUT_CSI_CUB = 'D',
+	INPUT_CSI_CUD = 'B',
+	INPUT_CSI_CUF = 'C',
+	INPUT_CSI_CUP = 'H',
+	INPUT_CSI_CUU = 'A',
+	INPUT_CSI_DA = 'c',
+	INPUT_CSI_DCH = 'P',
+	INPUT_CSI_DECSTBM = 'r',
+	INPUT_CSI_DL = 'M',
+	INPUT_CSI_DSR = 'n',
+	INPUT_CSI_ECH = 'X',
+	INPUT_CSI_ED = 'J',
+	INPUT_CSI_EL = 'K',
+	INPUT_CSI_HPA = '`',
+	INPUT_CSI_HVP = 'f',
+	INPUT_CSI_ICH = '@',
+	INPUT_CSI_IL = 'L',
+	INPUT_CSI_RCP = 'u',
+	INPUT_CSI_REP = 'b',
+	INPUT_CSI_RM = 'l',
+	INPUT_CSI_SCP = 's',
+	INPUT_CSI_SD = 'T',
+	INPUT_CSI_SGR = 'm',
+	INPUT_CSI_SM = 'h',
+	INPUT_CSI_SU = 'S',
+	INPUT_CSI_TBC = 'g',
+	INPUT_CSI_VPA = 'd',
+	INPUT_CSI_WINOPS = 't',
+
+	INPUT_CSI_DA_TWO = 256,
 	INPUT_CSI_DECSCUSR,
-	INPUT_CSI_DECSTBM,
-	INPUT_CSI_DL,
-	INPUT_CSI_DSR,
 	INPUT_CSI_DSR_PRIVATE,
-	INPUT_CSI_ECH,
-	INPUT_CSI_ED,
-	INPUT_CSI_EL,
-	INPUT_CSI_HPA,
-	INPUT_CSI_ICH,
-	INPUT_CSI_IL,
 	INPUT_CSI_MODOFF,
 	INPUT_CSI_MODSET,
 	INPUT_CSI_QUERY,
 	INPUT_CSI_QUERY_PRIVATE,
-	INPUT_CSI_RCP,
-	INPUT_CSI_REP,
-	INPUT_CSI_RM,
 	INPUT_CSI_RM_PRIVATE,
-	INPUT_CSI_SCP,
-	INPUT_CSI_SD,
-	INPUT_CSI_SGR,
-	INPUT_CSI_SM,
 	INPUT_CSI_SM_GRAPHICS,
 	INPUT_CSI_SM_PRIVATE,
-	INPUT_CSI_SU,
-	INPUT_CSI_TBC,
-	INPUT_CSI_VPA,
-	INPUT_CSI_WINOPS,
 	INPUT_CSI_XDA
-};
-
-/* Control (CSI) command table. */
-static const struct input_table_entry input_csi_table[] = {
-	{ '@', "",  INPUT_CSI_ICH },
-	{ 'A', "",  INPUT_CSI_CUU },
-	{ 'B', "",  INPUT_CSI_CUD },
-	{ 'C', "",  INPUT_CSI_CUF },
-	{ 'D', "",  INPUT_CSI_CUB },
-	{ 'E', "",  INPUT_CSI_CNL },
-	{ 'F', "",  INPUT_CSI_CPL },
-	{ 'G', "",  INPUT_CSI_HPA },
-	{ 'H', "",  INPUT_CSI_CUP },
-	{ 'J', "",  INPUT_CSI_ED },
-	{ 'K', "",  INPUT_CSI_EL },
-	{ 'L', "",  INPUT_CSI_IL },
-	{ 'M', "",  INPUT_CSI_DL },
-	{ 'P', "",  INPUT_CSI_DCH },
-	{ 'S', "",  INPUT_CSI_SU },
-	{ 'S', "?", INPUT_CSI_SM_GRAPHICS },
-	{ 'T', "",  INPUT_CSI_SD },
-	{ 'X', "",  INPUT_CSI_ECH },
-	{ 'Z', "",  INPUT_CSI_CBT },
-	{ '`', "",  INPUT_CSI_HPA },
-	{ 'b', "",  INPUT_CSI_REP },
-	{ 'c', "",  INPUT_CSI_DA },
-	{ 'c', ">", INPUT_CSI_DA_TWO },
-	{ 'd', "",  INPUT_CSI_VPA },
-	{ 'f', "",  INPUT_CSI_CUP },
-	{ 'g', "",  INPUT_CSI_TBC },
-	{ 'h', "",  INPUT_CSI_SM },
-	{ 'h', "?", INPUT_CSI_SM_PRIVATE },
-	{ 'l', "",  INPUT_CSI_RM },
-	{ 'l', "?", INPUT_CSI_RM_PRIVATE },
-	{ 'm', "",  INPUT_CSI_SGR },
-	{ 'm', ">", INPUT_CSI_MODSET },
-	{ 'n', "",  INPUT_CSI_DSR },
-	{ 'n', ">", INPUT_CSI_MODOFF },
-	{ 'n', "?", INPUT_CSI_DSR_PRIVATE },
-	{ 'p', "$",  INPUT_CSI_QUERY },
-	{ 'p', "?$", INPUT_CSI_QUERY_PRIVATE },
-	{ 'q', " ", INPUT_CSI_DECSCUSR },
-	{ 'q', ">", INPUT_CSI_XDA },
-	{ 'r', "",  INPUT_CSI_DECSTBM },
-	{ 's', "",  INPUT_CSI_SCP },
-	{ 't', "",  INPUT_CSI_WINOPS },
-	{ 'u', "",  INPUT_CSI_RCP }
 };
 
 /* Input transition. */
@@ -810,6 +779,22 @@ input_stop_utf8(struct input_ctx *ictx)
 	ictx->utf8started = 0;
 }
 
+/* Fire a title changed event. */
+static void
+input_fire_pane_title_changed(struct window_pane *wp, const char *title)
+{
+	struct event_payload	*ep;
+	struct cmd_find_state	 fs;
+
+	ep = event_payload_create();
+	cmd_find_from_pane(&fs, wp, 0);
+	event_payload_set_target(ep, &fs);
+	event_payload_set_pane(ep, "pane", wp);
+	event_payload_set_window(ep, "window", wp->window);
+	event_payload_set_string(ep, "new_title", "%s", title);
+	events_fire("pane-title-changed", ep);
+}
+
 /*
  * Timer - if this expires then have been waiting for a terminator for too
  * long, so reset to ground.
@@ -829,7 +814,6 @@ input_start_ground_timer(struct input_ctx *ictx)
 {
 	struct timeval	tv = { .tv_sec = 5, .tv_usec = 0 };
 
-	event_del(&ictx->ground_timer);
 	event_add(&ictx->ground_timer, &tv);
 }
 
@@ -875,23 +859,19 @@ input_restore_state(struct input_ctx *ictx)
 
 /* Initialise input parser. */
 struct input_ctx *
-input_init(struct window_pane *wp, struct bufferevent *bev,
-    struct colour_palette *palette, struct client *c)
+input_init(struct window_pane *wp, struct colour_palette *palette)
 {
 	struct input_ctx	*ictx;
 
 	ictx = xcalloc(1, sizeof *ictx);
 	ictx->wp = wp;
-	ictx->event = bev;
 	ictx->palette = palette;
-	ictx->c = c;
 
 	ictx->input_space = INPUT_BUF_START;
 	ictx->input_buf = xmalloc(INPUT_BUF_START);
 
-	ictx->since_ground = evbuffer_new();
-	if (ictx->since_ground == NULL)
-		fatalx("out of memory");
+	ictx->since_ground_space = INPUT_GROUND_START;
+	ictx->since_ground_buf = xmalloc(INPUT_GROUND_START);
 	evtimer_set(&ictx->ground_timer, input_ground_timer_callback, ictx);
 
 	TAILQ_INIT(&ictx->requests);
@@ -901,28 +881,40 @@ input_init(struct window_pane *wp, struct bufferevent *bev,
 	return (ictx);
 }
 
-/* Destroy input parser. */
-void
-input_free(struct input_ctx *ictx)
+/* Free saved parameters. */
+static void
+input_clear_params(struct input_ctx *ictx)
 {
-	struct input_request	*ir, *ir1;
-	u_int			 i;
+	u_int	i;
 
 	for (i = 0; i < ictx->param_list_len; i++) {
 		if (ictx->param_list[i].type == INPUT_STRING)
 			free(ictx->param_list[i].str);
 	}
+	ictx->param_list_len = 0;
+}
+
+/* Destroy input parser. */
+void
+input_free(struct input_ctx *ictx)
+{
+	struct input_request	*ir, *ir1;
 
 	TAILQ_FOREACH_SAFE(ir, &ictx->requests, entry, ir1)
 		input_free_request(ir);
 	event_del(&ictx->request_timer);
 
+	input_clear_params(ictx);
 	free(ictx->input_buf);
-	evbuffer_free(ictx->since_ground);
+
+	free(ictx->since_ground_buf);
 	event_del(&ictx->ground_timer);
 
-	screen_write_stop_sync(ictx->wp);
+#ifdef ENABLE_IMAGES
+	kitty_free_state(ictx->kitty_state);
+#endif
 
+	screen_write_stop_sync(ictx->wp);
 	free(ictx);
 }
 
@@ -940,6 +932,7 @@ input_reset(struct input_ctx *ictx, int clear)
 			screen_write_start_pane(sctx, wp, &wp->base);
 		else
 			screen_write_start(sctx, &wp->base);
+		sctx->flags |= SCREEN_WRITE_INPUT;
 		screen_write_reset(sctx);
 		screen_write_stop(sctx);
 	}
@@ -947,14 +940,16 @@ input_reset(struct input_ctx *ictx, int clear)
 	input_clear(ictx);
 
 	ictx->state = &input_state_ground;
+	input_ground(ictx);
 	ictx->flags = 0;
 }
 
 /* Return pending data. */
-struct evbuffer *
-input_pending(struct input_ctx *ictx)
+const char *
+input_pending(struct input_ctx *ictx, size_t *len)
 {
-	return (ictx->since_ground);
+	*len = ictx->since_ground_len;
+	return ((const char *)ictx->since_ground_buf);
 }
 
 /* Change input state. */
@@ -968,6 +963,48 @@ input_set_state(struct input_ctx *ictx, const struct input_transition *itr)
 		ictx->state->enter(ictx);
 }
 
+/* Try collecting multiple printable ASCII characters. */
+static size_t
+input_try_multiple(struct input_ctx *ictx, const struct input_transition *itr,
+    const u_char *buf, size_t len)
+{
+	struct grid_cell	*gc = &ictx->cell.cell;
+	size_t			 n;
+	int			 set;
+
+	if (itr->handler != input_print || ictx->utf8started)
+		return (0);
+	set = ictx->cell.set == 0 ? ictx->cell.g0set : ictx->cell.g1set;
+	if (set == 1)
+		return (0);
+
+	n = screen_write_collect_multiple(&ictx->ctx, gc, buf, len);
+	if (n == 0)
+		return (0);
+	ictx->ch = buf[n - 1];
+	utf8_set(&gc->data, ictx->ch);
+	memcpy(&ictx->last, &gc->data, sizeof ictx->last);
+	ictx->flags |= INPUT_LAST;
+	return (n);
+}
+
+/* Save a byte of pending input. */
+static void
+input_add_pending(struct input_ctx *ictx)
+{
+	if (ictx->since_ground_len >= input_buffer_size)
+		return;
+	if (ictx->since_ground_len == ictx->since_ground_space) {
+		if (ictx->since_ground_space > input_buffer_size / 2)
+			ictx->since_ground_space = input_buffer_size;
+		else
+			ictx->since_ground_space *= 2;
+		ictx->since_ground_buf = xrealloc(ictx->since_ground_buf,
+		    ictx->since_ground_space);
+	}
+	ictx->since_ground_buf[ictx->since_ground_len++] = ictx->ch;
+}
+
 /* Parse data. */
 static void
 input_parse(struct input_ctx *ictx, const u_char *buf, size_t len)
@@ -975,7 +1012,7 @@ input_parse(struct input_ctx *ictx, const u_char *buf, size_t len)
 	struct screen_write_ctx		*sctx = &ictx->ctx;
 	const struct input_state	*state = NULL;
 	const struct input_transition	*itr = NULL;
-	size_t				 off = 0;
+	size_t				 off = 0, n;
 
 	/* Parse the input. */
 	while (off < len) {
@@ -1000,6 +1037,12 @@ input_parse(struct input_ctx *ictx, const u_char *buf, size_t len)
 		}
 		state = ictx->state;
 
+		n = input_try_multiple(ictx, itr, buf + off - 1, len - off + 1);
+		if (n != 0) {
+			off += n - 1;
+			continue;
+		}
+
 		/*
 		 * Any state except print stops the current collection. This is
 		 * an optimization to avoid checking if the attributes have
@@ -1007,8 +1050,19 @@ input_parse(struct input_ctx *ictx, const u_char *buf, size_t len)
 		 * sequences that don't make a terminal change, but they should
 		 * be the minority.
 		 */
-		if (itr->handler != input_print)
+		if (itr->handler != input_print &&
+		    state == &input_state_ground) {
 			screen_write_collect_end(sctx);
+
+			n = len - off;
+			if (ictx->ch == '\033' && n > 1 && buf[off] == '[') {
+				n = input_csi_parse(ictx, buf + off + 1, n - 1);
+				if (n != 0) {
+					off += n + 1;
+					continue;
+				}
+			}
+		}
 
 		/*
 		 * Execute the handler, if any. Don't switch state if it
@@ -1023,7 +1077,7 @@ input_parse(struct input_ctx *ictx, const u_char *buf, size_t len)
 
 		/* If not in ground state, save input. */
 		if (ictx->state != &input_state_ground)
-			evbuffer_add(ictx->since_ground, &ictx->ch, 1);
+			input_add_pending(ictx);
 	}
 }
 
@@ -1035,6 +1089,8 @@ input_parse_pane(struct window_pane *wp)
 	size_t	 new_size;
 
 	new_data = window_pane_get_new_data(wp, &wp->offset, &new_size);
+	if (new_size != 0)
+		wp->last_output_time = time(NULL);
 	input_parse_buffer(wp, new_data, new_size);
 	window_pane_update_used_data(wp, &wp->offset, new_size);
 }
@@ -1048,8 +1104,14 @@ input_parse_buffer(struct window_pane *wp, const u_char *buf, size_t len)
 
 	if (len == 0)
 		return;
+	server_busy = 1;
 
+	wp->output_generation++;
 	window_update_activity(wp->window);
+	if (~wp->flags & PANE_ACTIVITY) {
+		wp->flags |= PANE_ACTIVITY;
+		events_fire_pane("pane-activity", wp);
+	}
 	wp->flags |= PANE_CHANGED;
 
 	/* Flag new input while in a mode. */
@@ -1061,6 +1123,7 @@ input_parse_buffer(struct window_pane *wp, const u_char *buf, size_t len)
 		screen_write_start_pane(sctx, wp, &wp->base);
 	else
 		screen_write_start(sctx, &wp->base);
+	sctx->flags |= SCREEN_WRITE_INPUT;
 
 	log_debug("%s: %%%u %s, %zu bytes: %.*s", __func__, wp->id,
 	    ictx->state->name, len, (int)len, buf);
@@ -1080,43 +1143,65 @@ input_parse_screen(struct input_ctx *ictx, struct screen *s,
 		return;
 
 	screen_write_start_callback(sctx, s, cb, arg);
+	sctx->flags |= SCREEN_WRITE_INPUT;
 	input_parse(ictx, buf, len);
 	screen_write_stop(sctx);
+}
+
+/* Parse a number. */
+static int
+input_number(char **ptr)
+{
+	char	*s;
+	u_int	 n = 0;
+
+	for (s = *ptr; *s >= '0' && *s <= '9'; s++) {
+		if (n >= INT_MAX / 10)
+			return (-1);
+		n = n * 10 + (*s - '0');
+	}
+	if (s == *ptr)
+		return (-1);
+	*ptr = s;
+	return (n);
 }
 
 /* Split the parameter list (if any). */
 static int
 input_split(struct input_ctx *ictx)
 {
-	const char		*errstr;
 	char			*ptr, *out;
 	struct input_param	*ip;
 	u_int			 i;
+	int			 n;
 
-	for (i = 0; i < ictx->param_list_len; i++) {
-		if (ictx->param_list[i].type == INPUT_STRING)
-			free(ictx->param_list[i].str);
-	}
-	ictx->param_list_len = 0;
-
+	input_clear_params(ictx);
 	if (ictx->param_len == 0)
 		return (0);
 	ip = &ictx->param_list[0];
 
 	ptr = ictx->param_buf;
-	while ((out = strsep(&ptr, ";")) != NULL) {
-		if (*out == '\0')
-			ip->type = INPUT_MISSING;
-		else {
-			if (strchr(out, ':') != NULL) {
-				ip->type = INPUT_STRING;
-				ip->str = xstrdup(out);
-			} else {
+	while (ptr != NULL) {
+		out = ptr;
+		n = input_number(&ptr);
+		if (*ptr == '\0' || *ptr == ';') {
+			if (n == -1)
+				ip->type = INPUT_MISSING;
+			else {
 				ip->type = INPUT_NUMBER;
-				ip->num = strtonum(out, 0, INT_MAX, &errstr);
-				if (errstr != NULL)
-					return (-1);
+				ip->num = n;
 			}
+			if (*ptr == ';')
+				*ptr++ = '\0';
+			else
+				ptr = NULL;
+		} else {
+			ptr = out;
+			out = strsep(&ptr, ";");
+			if (strchr(out, ':') == NULL)
+				return (-1);
+			ip->type = INPUT_STRING;
+			ip->str = xstrdup(out);
 		}
 		ip = &ictx->param_list[++ictx->param_list_len];
 		if (ictx->param_list_len == nitems(ictx->param_list))
@@ -1156,35 +1241,56 @@ input_get(struct input_ctx *ictx, u_int validx, int minval, int defval)
 	return (retval);
 }
 
+/* Get the pane's bufferevent to send replies to. */
+static struct bufferevent *
+input_get_event(struct input_ctx *ictx)
+{
+	if (ictx->wp == NULL)
+		return (NULL);
+	return (ictx->wp->event);
+}
+
 /* Send reply. */
 static void
 input_send_reply(struct input_ctx *ictx, const char *reply)
 {
-	if (ictx->event != NULL) {
+	struct bufferevent	*bev = input_get_event(ictx);
+
+	if (bev != NULL) {
 		log_debug("%s: %s", __func__, reply);
-		bufferevent_write(ictx->event, reply, strlen(reply));
+		bufferevent_write(bev, reply, strlen(reply));
+	}
+}
+
+/* Send a reply or queue it behind pending requests (takes ownership). */
+static void
+input_queue_reply(struct input_ctx *ictx, char *reply)
+{
+	struct input_request	*ir;
+
+	if (reply == NULL)
+		return;
+	if (!TAILQ_EMPTY(&ictx->requests)) {
+		ir = input_make_request(ictx, INPUT_REQUEST_QUEUE);
+		ir->reply = reply;
+	} else {
+		input_send_reply(ictx, reply);
+		free(reply);
 	}
 }
 
 /* Reply to terminal query. */
-static void printflike(3, 4)
-input_reply(struct input_ctx *ictx, int add, const char *fmt, ...)
+void printflike(2, 3)
+input_reply(struct input_ctx *ictx, const char *fmt, ...)
 {
-	struct input_request	*ir;
-	va_list			 ap;
-	char			*reply;
+	va_list	 ap;
+	char	*reply;
 
 	va_start(ap, fmt);
 	xvasprintf(&reply, fmt, ap);
 	va_end(ap);
 
-	if (add && !TAILQ_EMPTY(&ictx->requests)) {
-		ir = input_make_request(ictx, INPUT_REQUEST_QUEUE);
-		ir->data = reply;
-	} else {
-		input_send_reply(ictx, reply);
-		free(reply);
-	}
+	input_queue_reply(ictx, reply);
 }
 
 /* Clear saved state. */
@@ -1212,7 +1318,12 @@ static void
 input_ground(struct input_ctx *ictx)
 {
 	event_del(&ictx->ground_timer);
-	evbuffer_drain(ictx->since_ground, EVBUFFER_LENGTH(ictx->since_ground));
+	ictx->since_ground_len = 0;
+	if (ictx->since_ground_space > INPUT_GROUND_START) {
+		ictx->since_ground_space = INPUT_GROUND_START;
+		ictx->since_ground_buf = xrealloc(ictx->since_ground_buf,
+		    INPUT_GROUND_START);
+	}
 
 	if (ictx->input_space > INPUT_BUF_START) {
 		ictx->input_space = INPUT_BUF_START;
@@ -1237,7 +1348,7 @@ input_print(struct input_ctx *ictx)
 	utf8_set(&ictx->cell.cell.data, ictx->ch);
 	screen_write_collect_add(sctx, &ictx->cell.cell);
 
-	utf8_copy(&ictx->last, &ictx->cell.cell.data);
+	memcpy(&ictx->last, &ictx->cell.cell.data, sizeof ictx->last);
 	ictx->flags |= INPUT_LAST;
 
 	ictx->cell.cell.attr &= ~GRID_ATTR_CHARSET;
@@ -1315,8 +1426,10 @@ input_c0_dispatch(struct input_ctx *ictx)
 	case '\000':	/* NUL */
 		break;
 	case '\007':	/* BEL */
-		if (wp != NULL)
+		if (wp != NULL) {
+			events_fire_pane("pane-bell", wp);
 			alerts_queue(wp->window, WINDOW_BELL);
+		}
 		break;
 	case '\010':	/* BS */
 		screen_write_backspace(sctx);
@@ -1398,6 +1511,11 @@ input_esc_dispatch(struct input_ctx *ictx)
 
 	switch (entry->type) {
 	case INPUT_ESC_RIS:
+		if (ictx->wp != NULL && ictx->wp->program_state != NULL) {
+			window_pane_clear_program_status(ictx->wp, 1);
+			server_status_window(ictx->wp->window);
+			server_redraw_window_borders(ictx->wp->window);
+		}
 		colour_palette_clear(ictx->palette);
 		input_reset_cell(ictx);
 		screen_write_reset(sctx);
@@ -1453,34 +1571,20 @@ input_esc_dispatch(struct input_ctx *ictx)
 	return (0);
 }
 
-/* Execute control sequence. */
-static int
-input_csi_dispatch(struct input_ctx *ictx)
+/* Execute a CSI with parsed parameters. */
+static void
+input_csi_execute(struct input_ctx *ictx, enum input_csi_type type)
 {
 	struct screen_write_ctx		*sctx = &ictx->ctx;
 	struct screen			*s = sctx->s;
-	const struct input_table_entry	*entry;
 	struct options			*oo;
+	const char			*clip;
 	int				 i, n, m, ek, set, p;
-	u_int				 cx, bg = ictx->cell.cell.bg;
+	u_int				 cx, sx = screen_size_x(s);
+	u_int				 bg = ictx->cell.cell.bg;
+	int64_t				 v;
 
-	if (ictx->flags & INPUT_DISCARD)
-		return (0);
-
-	log_debug("%s: '%c' \"%s\" \"%s\"", __func__, ictx->ch,
-	    ictx->interm_buf, ictx->param_buf);
-
-	if (input_split(ictx) != 0)
-		return (0);
-
-	entry = bsearch(ictx, input_csi_table, nitems(input_csi_table),
-	    sizeof input_csi_table[0], input_table_compare);
-	if (entry == NULL) {
-		log_debug("%s: unknown '%c'", __func__, ictx->ch);
-		return (0);
-	}
-
-	switch (entry->type) {
+	switch (type) {
 	case INPUT_CSI_CBT:
 		/* Find the previous tab point, n times. */
 		cx = s->cx;
@@ -1493,6 +1597,21 @@ input_csi_dispatch(struct input_ctx *ictx)
 			do
 				cx--;
 			while (cx > 0 && !bit_test(s->tabs, cx));
+		}
+		s->cx = cx;
+		break;
+	case INPUT_CSI_CHT:
+		/* Find the next tab point, n times. */
+		cx = s->cx;
+		if (cx > sx - 1)
+			cx = sx - 1;
+		n = input_get(ictx, 0, 1, 1);
+		if (n == -1)
+			break;
+		while (cx < sx - 1 && n-- > 0) {
+			do
+				cx++;
+			while (cx < sx - 1 && !bit_test(s->tabs, cx));
 		}
 		s->cx = cx;
 		break;
@@ -1512,6 +1631,7 @@ input_csi_dispatch(struct input_ctx *ictx)
 			screen_write_cursorright(sctx, n);
 		break;
 	case INPUT_CSI_CUP:
+	case INPUT_CSI_HVP:
 		n = input_get(ictx, 0, 1, 1);
 		m = input_get(ictx, 1, 1, 1);
 		if (n != -1 && m != -1)
@@ -1523,10 +1643,6 @@ input_csi_dispatch(struct input_ctx *ictx)
 			break;
 		m = input_get(ictx, 1, 0, 0);
 
-		/*
-		 * Set the extended key reporting mode as per the client
-		 * request, unless "extended-keys" is set to "off".
-		 */
 		ek = options_get_number(global_options, "extended-keys");
 		if (ek == 0)
 			break;
@@ -1541,12 +1657,8 @@ input_csi_dispatch(struct input_ctx *ictx)
 		if (n != 4)
 			break;
 
-		/*
-		 * Clear the extended key reporting mode as per the client
-		 * request, unless "extended-keys always" forces into mode 1.
-		 */
-		screen_write_mode_clear(sctx,
-		    MODE_KEYS_EXTENDED|MODE_KEYS_EXTENDED_2);
+		screen_write_mode_clear(sctx, MODE_KEYS_EXTENDED|
+		    MODE_KEYS_EXTENDED_2);
 		if (options_get_number(global_options, "extended-keys") == 2)
 			screen_write_mode_set(sctx, MODE_KEYS_EXTENDED);
 		break;
@@ -1577,10 +1689,15 @@ input_csi_dispatch(struct input_ctx *ictx)
 		case -1:
 			break;
 		case 0:
-#ifdef ENABLE_SIXEL
-			input_reply(ictx, 1, "\033[?1;2;4c");
+			v = options_get_number(global_options, "set-clipboard");
+			if (v == 2)
+				clip = ";52";
+			else
+				clip = "";
+#ifdef ENABLE_IMAGES
+			input_reply(ictx, "\033[?1;2;4%sc", clip);
 #else
-			input_reply(ictx, 1, "\033[?1;2c");
+			input_reply(ictx, "\033[?1;2%sc", clip);
 #endif
 			break;
 		default:
@@ -1593,7 +1710,7 @@ input_csi_dispatch(struct input_ctx *ictx)
 		case -1:
 			break;
 		case 0:
-			input_reply(ictx, 1, "\033[>84;0;0c");
+			input_reply(ictx, "\033[>84;0;0c");
 			break;
 		default:
 			log_debug("%s: unknown '%c'", __func__, ictx->ch);
@@ -1639,7 +1756,7 @@ input_csi_dispatch(struct input_ctx *ictx)
 			break;
 		}
 		if (m > 0)
-			input_reply(ictx, 1, "\033[%d;%d$y", m, n);
+			input_reply(ictx, "\033[%d;%d$y", m, n);
 		break;
 	case INPUT_CSI_QUERY_PRIVATE:
 		m = input_get(ictx, 0, 0, 0);
@@ -1711,18 +1828,17 @@ input_csi_dispatch(struct input_ctx *ictx)
 			break;
 		}
 		if (m > 0)
-			input_reply(ictx, 1, "\033[?%d;%d$y", m, n);
+			input_reply(ictx, "\033[?%d;%d$y", m, n);
 		break;
 	case INPUT_CSI_DSR:
 		switch (input_get(ictx, 0, 0, 0)) {
 		case -1:
 			break;
 		case 5:
-			input_reply(ictx, 1, "\033[0n");
+			input_reply(ictx, "\033[0n");
 			break;
 		case 6:
-			input_reply(ictx, 1, "\033[%u;%uR", s->cy + 1,
-			    s->cx + 1);
+			input_reply(ictx, "\033[%u;%uR", s->cy + 1, s->cx + 1);
 			break;
 		default:
 			log_debug("%s: unknown '%c'", __func__, ictx->ch);
@@ -1774,6 +1890,7 @@ input_csi_dispatch(struct input_ctx *ictx)
 			break;
 		}
 		break;
+	case INPUT_CSI_CHA:
 	case INPUT_CSI_HPA:
 		n = input_get(ictx, 0, 1, 1);
 		if (n != -1)
@@ -1795,6 +1912,8 @@ input_csi_dispatch(struct input_ctx *ictx)
 			break;
 
 		m = screen_size_x(s) - s->cx;
+		if (s->mode & MODE_WRAP)
+			m += screen_size_x(s);
 		if (n > m)
 			n = m;
 
@@ -1877,16 +1996,138 @@ input_csi_dispatch(struct input_ctx *ictx)
 		break;
 	case INPUT_CSI_XDA:
 		n = input_get(ictx, 0, 0, 0);
-		if (n == 0) {
-			input_reply(ictx, 1, "\033P>|tmux %s\033\\",
-			    getversion());
-		}
+		if (n == 0)
+			input_reply(ictx, "\033P>|tmux %s\033\\", getversion());
 		break;
-
+	default:
+		log_debug("%s: unknown '%c'", __func__, ictx->ch);
+		return;
 	}
 
 	ictx->flags &= ~INPUT_LAST;
+}
+
+/* Dispatch a CSI collected by the state machine. */
+static int
+input_csi_dispatch(struct input_ctx *ictx)
+{
+	const u_char		*interm = ictx->interm_buf;
+	enum input_csi_type	 type = INPUT_CSI_UNKNOWN;
+
+	if (ictx->flags & INPUT_DISCARD)
+		return (0);
+
+	log_debug("%s: '%c' \"%s\" \"%s\"", __func__, ictx->ch,
+	    ictx->interm_buf, ictx->param_buf);
+	if (input_split(ictx) != 0)
+		return (0);
+
+	if (ictx->interm_len == 0) {
+		input_csi_execute(ictx, ictx->ch);
+		return (0);
+	}
+
+	switch (ictx->ch) {
+	case 'S':
+		if (strcmp(interm, "?") == 0)
+			type = INPUT_CSI_SM_GRAPHICS;
+		break;
+	case 'c':
+		if (strcmp(interm, ">") == 0)
+			type = INPUT_CSI_DA_TWO;
+		break;
+	case 'h':
+		if (strcmp(interm, "?") == 0)
+			type = INPUT_CSI_SM_PRIVATE;
+		break;
+	case 'l':
+		if (strcmp(interm, "?") == 0)
+			type = INPUT_CSI_RM_PRIVATE;
+		break;
+	case 'm':
+		if (strcmp(interm, ">") == 0)
+			type = INPUT_CSI_MODSET;
+		break;
+	case 'n':
+		if (strcmp(interm, ">") == 0)
+			type = INPUT_CSI_MODOFF;
+		else if (strcmp(interm, "?") == 0)
+			type = INPUT_CSI_DSR_PRIVATE;
+		break;
+	case 'p':
+		if (strcmp(interm, "$") == 0)
+			type = INPUT_CSI_QUERY;
+		else if (strcmp(interm, "?$") == 0)
+			type = INPUT_CSI_QUERY_PRIVATE;
+		break;
+	case 'q':
+		if (strcmp(interm, " ") == 0)
+			type = INPUT_CSI_DECSCUSR;
+		else if (strcmp(interm, ">") == 0)
+			type = INPUT_CSI_XDA;
+		break;
+	}
+
+	if (type == INPUT_CSI_UNKNOWN)
+		log_debug("%s: unknown '%c'", __func__, ictx->ch);
+	else
+		input_csi_execute(ictx, type);
 	return (0);
+}
+
+/* Parse a complete CSI with only numeric or missing parameters. */
+static size_t
+input_csi_parse(struct input_ctx *ictx, const u_char *buf, size_t len)
+{
+	struct input_param	*ip;
+	size_t			 i;
+	u_int			 nparams = 0;
+	int			 ch, n = -1;
+
+	if (log_get_level() != 0)
+		return (0);
+	if (len > sizeof ictx->param_buf)
+		len = sizeof ictx->param_buf;
+	input_clear_params(ictx);
+
+	for (i = 0; i < len; i++) {
+		ch = buf[i];
+		if (ch >= '0' && ch <= '9') {
+			if (n == -1)
+				n = 0;
+			if (n >= INT_MAX / 10)
+				return (0);
+			n = 10 * n + (ch - '0');
+			continue;
+		}
+		if (ch != ';' && (ch < '@' || ch > '~'))
+			return (0);
+		if (i != 0 || ch == ';') {
+			if (nparams == nitems(ictx->param_list) - 1)
+				return (0);
+			ip = &ictx->param_list[nparams++];
+			if (n == -1)
+				ip->type = INPUT_MISSING;
+			else {
+				ip->type = INPUT_NUMBER;
+				ip->num = n;
+			}
+		}
+		if (ch != ';')
+			break;
+		n = -1;
+	}
+	if (i == len)
+		return (0);
+
+	input_clear(ictx);
+	ictx->ch = buf[i];
+	ictx->param_list_len = nparams;
+
+	input_csi_execute(ictx, ictx->ch);
+	input_ground(ictx);
+
+	return (i + 1);
 }
 
 /* Handle CSI RM. */
@@ -1971,15 +2212,13 @@ input_csi_dispatch_rm_private(struct input_ctx *ictx)
 		case 2004:
 			screen_write_mode_clear(sctx, MODE_BRACKETPASTE);
 			break;
+		case 2026:
+			screen_write_end_sync(sctx);
+			break;
 		case 2031:
 			screen_write_mode_clear(sctx, MODE_THEME_UPDATES);
 			if (ictx->wp != NULL)
 				ictx->wp->flags &= ~PANE_THEMECHANGED;
-			break;
-		case 2026:	/* synchronized output */
-			screen_write_stop_sync(ictx->wp);
-			if (ictx->wp != NULL)
-				ictx->wp->flags |= PANE_REDRAW;
 			break;
 		default:
 			log_debug("%s: unknown '%c'", __func__, ictx->ch);
@@ -2017,6 +2256,7 @@ static void
 input_csi_dispatch_sm_private(struct input_ctx *ictx)
 {
 	struct screen_write_ctx	*sctx = &ictx->ctx;
+	struct window_pane	*wp = ictx->wp;
 	struct grid_cell	*gc = &ictx->cell.cell;
 	u_int			 i;
 
@@ -2078,13 +2318,13 @@ input_csi_dispatch_sm_private(struct input_ctx *ictx)
 			break;
 		case 2031:
 			screen_write_mode_set(sctx, MODE_THEME_UPDATES);
-			if (ictx->wp != NULL) {
-				ictx->wp->last_theme = window_pane_get_theme(ictx->wp);
-				ictx->wp->flags &= ~PANE_THEMECHANGED;
+			if (wp != NULL) {
+				wp->last_theme = window_pane_get_theme(wp);
+				wp->flags &= ~PANE_THEMECHANGED;
 			}
 			break;
-		case 2026:	/* synchronized output */
-			screen_write_start_sync(ictx->wp);
+		case 2026:
+			screen_write_start_sync(wp);
 			break;
 		default:
 			log_debug("%s: unknown '%c'", __func__, ictx->ch);
@@ -2097,7 +2337,7 @@ input_csi_dispatch_sm_private(struct input_ctx *ictx)
 static void
 input_csi_dispatch_sm_graphics(__unused struct input_ctx *ictx)
 {
-#ifdef ENABLE_SIXEL
+#ifdef ENABLE_IMAGES
 	int	n, m, o;
 
 	if (ictx->param_list_len > 3)
@@ -2106,11 +2346,10 @@ input_csi_dispatch_sm_graphics(__unused struct input_ctx *ictx)
 	m = input_get(ictx, 1, 0, 0);
 	o = input_get(ictx, 2, 0, 0);
 
-	if (n == 1 && (m == 1 || m == 2 || m == 4)) {
-		input_reply(ictx, 1, "\033[?%d;0;%uS", n,
-		    SIXEL_COLOUR_REGISTERS);
-	} else
-		input_reply(ictx, 1, "\033[?%d;3;%dS", n, o);
+	if (n == 1 && (m == 1 || m == 2 || m == 4))
+		input_reply(ictx, "\033[?%d;0;%uS", n, SIXEL_COLOUR_REGISTERS);
+	else
+		input_reply(ictx, "\033[?%d;3;%dS", n, o);
 #endif
 }
 
@@ -2158,26 +2397,26 @@ input_csi_dispatch_winops(struct input_ctx *ictx)
 		case 14:
 			if (w == NULL)
 				break;
-			input_reply(ictx, 1, "\033[4;%u;%ut", y * w->ypixel,
+			input_reply(ictx, "\033[4;%u;%ut", y * w->ypixel,
 			    x * w->xpixel);
 			break;
 		case 15:
 			if (w == NULL)
 				break;
-			input_reply(ictx, 1, "\033[5;%u;%ut", y * w->ypixel,
+			input_reply(ictx, "\033[5;%u;%ut", y * w->ypixel,
 			    x * w->xpixel);
 			break;
 		case 16:
 			if (w == NULL)
 				break;
-			input_reply(ictx, 1, "\033[6;%u;%ut", w->ypixel,
+			input_reply(ictx, "\033[6;%u;%ut", w->ypixel,
 			    w->xpixel);
 			break;
 		case 18:
-			input_reply(ictx, 1, "\033[8;%u;%ut", y, x);
+			input_reply(ictx, "\033[8;%u;%ut", y, x);
 			break;
 		case 19:
-			input_reply(ictx, 1, "\033[9;%u;%ut", y, x);
+			input_reply(ictx, "\033[9;%u;%ut", y, x);
 			break;
 		case 22:
 			m++;
@@ -2200,7 +2439,7 @@ input_csi_dispatch_winops(struct input_ctx *ictx)
 				screen_pop_title(sctx->s);
 				if (wp == NULL)
 					break;
-				notify_pane("pane-title-changed", wp);
+				input_fire_pane_title_changed(wp, sctx->s->title);
 				server_redraw_window_borders(w);
 				server_status_window(w);
 				break;
@@ -2291,7 +2530,6 @@ input_csi_dispatch_sgr_colon(struct input_ctx *ictx, u_int i)
 	char			*s = ictx->param_list[i].str, *copy, *ptr, *out;
 	int			 p[8];
 	u_int			 n;
-	const char		*errstr;
 
 	for (n = 0; n < nitems(p); n++)
 		p[n] = -1;
@@ -2300,8 +2538,8 @@ input_csi_dispatch_sgr_colon(struct input_ctx *ictx, u_int i)
 	ptr = copy = xstrdup(s);
 	while ((out = strsep(&ptr, ":")) != NULL) {
 		if (*out != '\0') {
-			p[n++] = strtonum(out, 0, INT_MAX, &errstr);
-			if (errstr != NULL || n == nitems(p)) {
+			p[n++] = input_number(&out);
+			if (p[n - 1] == -1 || *out != '\0' || n == nitems(p)) {
 				free(copy);
 				return;
 			}
@@ -2601,12 +2839,12 @@ input_handle_decrqss(struct input_ctx *ictx)
 	log_debug("%s: DECRQSS cursor -> Ps=%d (cstyle=%d mode=%#x)", __func__,
 	    ps, s->cstyle, s->mode);
 
-	input_reply(ictx, 1, "\033P1$r q%d q\033\\", ps);
+	input_reply(ictx, "\033P1$r q%d q\033\\", ps);
 	return (0);
 
 not_recognized:
 	/* Unrecognized DECRQSS: send DCS 0 $ r Pt ST. */
-	input_reply(ictx, 1, "\033P0$r\033\\");
+	input_reply(ictx, "\033P0$r\033\\");
 	return (0);
 }
 
@@ -2622,7 +2860,7 @@ input_dcs_dispatch(struct input_ctx *ictx)
 	const char		 prefix[] = "tmux;";
 	const u_int		 prefixlen = (sizeof prefix) - 1;
 	long long		 allow_passthrough = 0;
-#ifdef ENABLE_SIXEL
+#ifdef ENABLE_IMAGES
 	struct window		*w;
 	struct sixel_image	*si;
 	int			 p2;
@@ -2638,7 +2876,7 @@ input_dcs_dispatch(struct input_ctx *ictx)
 		return (0);
 	}
 
-#ifdef ENABLE_SIXEL
+#ifdef ENABLE_IMAGES
 	if (wp != NULL && buf[0] == 'q' && ictx->interm_len == 0) {
 		w = wp->window;
 		if (input_split(ictx) != 0)
@@ -2648,7 +2886,7 @@ input_dcs_dispatch(struct input_ctx *ictx)
 			p2 = 0;
 		si = sixel_parse(buf, len, p2, w->xpixel, w->ypixel);
 		if (si != NULL)
-			screen_write_sixelimage(sctx, si, ictx->cell.cell.bg);
+			sixel_write(sctx, si, ictx->cell.cell.bg);
 	}
 #endif
 
@@ -2717,10 +2955,15 @@ input_exit_osc(struct input_ctx *ictx)
 	switch (option) {
 	case 0:
 	case 2:
+#ifdef _WIN32
+		if (wp != NULL &&
+		    win32_pty_keep_title(wp->win32_pty, sctx->s->title, p))
+			break;
+#endif
 		if (wp != NULL &&
 		    options_get_number(wp->options, "allow-set-title") &&
-		    screen_set_title(sctx->s, p, 1)) {
-			notify_pane("pane-title-changed", wp);
+		    screen_set_title(sctx->s, p, CLEAN_UNTRUSTED)) {
+			input_fire_pane_title_changed(wp, p);
 			server_redraw_window_borders(wp->window);
 			server_status_window(wp->window);
 		}
@@ -2729,10 +2972,7 @@ input_exit_osc(struct input_ctx *ictx)
 		input_osc_4(ictx, p);
 		break;
 	case 7:
-		if (wp != NULL && screen_set_path(sctx->s, p, 1)) {
-			server_redraw_window_borders(wp->window);
-			server_status_window(wp->window);
-		}
+		input_osc_7(ictx, p);
 		break;
 	case 8:
 		input_osc_8(ictx, p);
@@ -2767,10 +3007,160 @@ input_exit_osc(struct input_ctx *ictx)
 	case 133:
 		input_osc_133(ictx, p);
 		break;
+	case 7501:
+		input_osc_7501(ictx, p);
+		break;
 	default:
 		log_debug("%s: unknown '%u'", __func__, option);
 		break;
 	}
+}
+
+/* Get program status message. */
+static char *
+input_program_message(const char *value)
+{
+	char	 encoded[2737];
+	u_char	 decoded[2049];
+	size_t	 len = strlen(value);
+	int	 size;
+
+	if (len > 2732)
+		return (NULL);
+	memcpy(encoded, value, len);
+	if (strchr(value, '=') == NULL) {
+		while (len % 4 != 0)
+			encoded[len++] = '=';
+	}
+	encoded[len] = '\0';
+
+	size = b64_pton(encoded, decoded, sizeof decoded);
+	if (size == -1 || size > 2048 || memchr(decoded, '\0', size) != NULL)
+		return (NULL);
+	decoded[size] = '\0';
+	return (clean_name(decoded, CLEAN_UNTRUSTED));
+}
+
+/* Parse program status. */
+static void
+input_program_status(struct window_pane *wp, const char *p)
+{
+	char	*copy, *next, *key, *value, *end, *state = NULL, *name = NULL;
+	char	*kind = NULL, *message = NULL;
+	int	 changed = 0;
+
+	copy = next = xstrdup(p);
+	while ((value = strsep(&next, ":")) != NULL) {
+		key = strsep(&value, "=");
+		while (isspace((u_char)*key))
+			key++;
+		end = key + strlen(key);
+		while (end > key && isspace((u_char)end[-1]))
+			*--end = '\0';
+		if (strcmp(key, "id") == 0)
+			goto out;
+		if (value == NULL)
+			continue;
+
+		while (isspace((u_char)*value))
+			value++;
+		end = value + strlen(value);
+		while (end > value && isspace((u_char)end[-1]))
+			*--end = '\0';
+
+		if (strcmp(key, "state") == 0) {
+			free(state);
+			state = xstrdup(value);
+		} else if (strcmp(key, "kind") == 0) {
+			free(kind);
+			kind = NULL;
+			if (*value != '\0' && strlen(value) <= 32)
+				kind = clean_name(value, CLEAN_UNTRUSTED);
+		} else if (strcmp(key, "app") == 0) {
+			if (strlen(value) > 32)
+				goto out;
+			free(name);
+			name = clean_name(value, CLEAN_UNTRUSTED);
+		} else if (strcmp(key, "msg") == 0) {
+			free(message);
+			message = input_program_message(value);
+			if (message == NULL)
+				goto out;
+		}
+	}
+
+	if (state == NULL)
+		goto out;
+	if (strcmp(state, "idle") != 0 &&
+	    strcmp(state, "working") != 0 &&
+	    strcmp(state, "done") != 0 &&
+	    strcmp(state, "blocked") != 0 &&
+	    strcmp(state, "error") != 0 &&
+	    strcmp(state, "clear") != 0)
+		goto out;
+
+	if (strcmp(state, "blocked") != 0) {
+		free(kind);
+		kind = NULL;
+	}
+
+	if (strcmp(state, "clear") == 0) {
+		free(state);
+		state = NULL;
+		free(name);
+		name = NULL;
+		free(message);
+		message = NULL;
+	}
+
+	if (state != NULL && wp->program_state == NULL)
+		changed = 1;
+	else if (state == NULL && wp->program_state != NULL)
+		changed = 1;
+	else if (state != NULL && strcmp(state, wp->program_state) != 0)
+		changed = 1;
+	if (kind != NULL && wp->program_kind == NULL)
+		changed = 1;
+	else if (kind == NULL && wp->program_kind != NULL)
+		changed = 1;
+	else if (kind != NULL && strcmp(kind, wp->program_kind) != 0)
+		changed = 1;
+	if (name != NULL && wp->program_name == NULL)
+		changed = 1;
+	else if (name == NULL && wp->program_name != NULL)
+		changed = 1;
+	else if (name != NULL && strcmp(name, wp->program_name) != 0)
+		changed = 1;
+	if (message != NULL && wp->program_message == NULL)
+		changed = 1;
+	else if (message == NULL && wp->program_message != NULL)
+		changed = 1;
+	else if (message != NULL && strcmp(message, wp->program_message) != 0)
+		changed = 1;
+	if (changed) {
+		window_pane_set_program_status(wp, state, kind, name, message);
+		state = kind = name = message = NULL;
+
+		server_status_window(wp->window);
+		server_redraw_window_borders(wp->window);
+	}
+
+out:
+	free(state);
+	free(kind);
+	free(name);
+	free(message);
+	free(copy);
+}
+
+/* Handle the OSC 7501 sequence for root program status. */
+static void
+input_osc_7501(struct input_ctx *ictx, const char *p)
+{
+	if (strcmp(p, "?") == 0)
+		input_reply(ictx, "\033]7501;?\033\\");
+	else if (ictx->wp != NULL)
+		input_program_status(ictx->wp, p);
 }
 
 /* APC string started. */
@@ -2790,15 +3180,25 @@ input_exit_apc(struct input_ctx *ictx)
 {
 	struct screen_write_ctx	*sctx = &ictx->ctx;
 	struct window_pane	*wp = ictx->wp;
+	u_char			*buf = ictx->input_buf;
+	size_t			 len = ictx->input_len;
 
 	if (ictx->flags & INPUT_DISCARD)
 		return;
-	log_debug("%s: \"%s\"", __func__, ictx->input_buf);
+	log_debug("%s: \"%s\" (size %zu)", __func__, buf, len);
+
+#ifdef ENABLE_IMAGES
+	if (wp != NULL && len > 1 && buf[0] == 'G') {
+		kitty_parse_input(ictx, wp, sctx, ictx->cell.cell.bg,
+		    &ictx->kitty_state, buf, len);
+		return;
+	}
+#endif
 
 	if (wp != NULL &&
 	    options_get_number(wp->options, "allow-set-title") &&
-	    screen_set_title(sctx->s, ictx->input_buf, 1)) {
-		notify_pane("pane-title-changed", wp);
+	    screen_set_title(sctx->s, buf, CLEAN_UNTRUSTED)) {
+		input_fire_pane_title_changed(wp, buf);
 		server_redraw_window_borders(wp->window);
 		server_status_window(wp->window);
 	}
@@ -2838,12 +3238,12 @@ input_exit_rename(struct input_ctx *ictx)
 	if (ictx->input_len == 0) {
 		o = options_get_only(w->options, "automatic-rename");
 		if (o != NULL)
-			options_remove_or_default(o, -1, NULL);
+			options_remove_or_default(o, NULL, NULL);
 		if (!options_get_number(w->options, "automatic-rename"))
-			window_set_name(w, "", WINDOW_NAME_FORBID_EXT);
+			window_set_name(w, "", CLEAN_UNTRUSTED);
 	} else {
 		options_set_number(w->options, "automatic-rename", 0);
-		window_set_name(w, ictx->input_buf, WINDOW_NAME_FORBID_EXT);
+		window_set_name(w, ictx->input_buf, CLEAN_UNTRUSTED);
 	}
 	server_redraw_window_borders(w);
 	server_status_window(w);
@@ -2888,34 +3288,47 @@ input_top_bit_set(struct input_ctx *ictx)
 	return (0);
 }
 
-/* Reply to a colour request. */
-static void
-input_osc_colour_reply(struct input_ctx *ictx, int add, u_int n, int idx, int c,
-    enum input_end_type end_type)
+/* Return string form of OSC terminator. */
+static const char *
+input_end_string(enum input_end_type end_type)
+{
+	return (end_type == INPUT_END_BEL ? "\007" : "\033\\");
+}
+
+/* Format a colour reply string, or return NULL if no RGB colour. */
+static char *
+input_osc_colour_format(u_int n, int idx, int c, enum input_end_type end_type)
 {
 	u_char		 r, g, b;
 	const char	*end;
+	char		*reply;
 
 	if (c != -1)
 		c = colour_force_rgb(c);
 	if (c == -1)
-	    return;
+		return (NULL);
 	colour_split_rgb(c, &r, &g, &b);
 
-	if (end_type == INPUT_END_BEL)
-		end = "\007";
-	else
-		end = "\033\\";
-
+	end = input_end_string(end_type);
 	if (n == 4) {
-		input_reply(ictx, add,
+		xasprintf(&reply,
 		    "\033]%u;%d;rgb:%02hhx%02hhx/%02hhx%02hhx/%02hhx%02hhx%s",
 		    n, idx, r, r, g, g, b, b, end);
 	} else {
-		input_reply(ictx, add,
+		xasprintf(&reply,
 		    "\033]%u;rgb:%02hhx%02hhx/%02hhx%02hhx/%02hhx%02hhx%s",
 		    n, r, r, g, g, b, b, end);
 	}
+	return (reply);
+}
+
+/* Reply to a colour request. */
+static void
+input_osc_colour_reply(struct input_ctx *ictx, u_int n, int idx, int c)
+{
+	enum input_end_type	end = ictx->input_end;
+
+	input_queue_reply(ictx, input_osc_colour_format(n, idx, c, end));
 }
 
 /* Handle the OSC 4 sequence for setting (multiple) palette entries. */
@@ -2943,8 +3356,7 @@ input_osc_4(struct input_ctx *ictx, const char *p)
 		if (strcmp(s, "?") == 0) {
 			c = colour_palette_get(palette, idx|COLOUR_FLAG_256);
 			if (c != -1) {
-				input_osc_colour_reply(ictx, 1, 4, idx, c,
-				    ictx->input_end);
+				input_osc_colour_reply(ictx, 4, idx, c);
 				s = next;
 				continue;
 			}
@@ -3020,7 +3432,77 @@ input_set_progress_bar(struct input_ctx *ictx, enum progress_bar_state state,
 	}
 }
 
-/* Handle the OSC 9;4 sequence for progress bars. */
+/* Handle the OSC 7 sequence for the working directory. */
+static void
+input_osc_7(struct input_ctx *ictx, const char *p)
+{
+	struct window_pane	*wp = ictx->wp;
+
+	if (wp != NULL && screen_set_path(ictx->ctx.s, p, CLEAN_UNTRUSTED)) {
+		server_redraw_window_borders(wp->window);
+		server_status_window(wp->window);
+	}
+}
+
+/*
+ * Handle the OSC 9;9 sequence for the working directory. This is a path, which
+ * may be in double quotes, so make it a file:// URI as from OSC 7.
+ */
+static void
+input_osc_9_9(struct input_ctx *ictx, const char *p)
+{
+	char		 host[HOST_NAME_MAX + 1], *uri, *out;
+	const char	*slash = "", *keep = "-._~/";
+	size_t		 len, size, i;
+	u_char		 ch;
+
+	if (gethostname(host, sizeof host) != 0)
+		return;
+	host[sizeof host - 1] = '\0';
+
+	len = strlen(p);
+	if (len >= 2 && p[0] == '"' && p[len - 1] == '"') {
+		p++;
+		len -= 2;
+	}
+	if (len == 0 || !PATH_IS_ABSOLUTE(p))
+		return;
+#ifdef _WIN32
+	/*
+	 * This is normally a Windows path: C:\dir is file://host/C:/dir and
+	 * \\server\share is file://server/share.
+	 */
+	if (len > 2 && p[0] == '\\' && p[1] == '\\') {
+		*host = '\0';
+		p += 2;
+		len -= 2;
+	} else if (*p != '/' && *p != '\\')
+		slash = "/";
+	keep = "-._~/:";
+#endif
+
+	size = (sizeof "file://") + strlen(host) + strlen(slash) + len * 3;
+	uri = xmalloc(size);
+	out = uri + xsnprintf(uri, size, "file://%s%s", host, slash);
+
+	for (i = 0; i < len; i++) {
+		ch = p[i];
+#ifdef _WIN32
+		if (ch == '\\')
+			ch = '/';
+#endif
+		if ((ch < 0x80 && isalnum(ch)) || strchr(keep, ch) != NULL)
+			*out++ = ch;
+		else
+			out += xsnprintf(out, 4, "%%%02X", ch);
+	}
+	*out = '\0';
+
+	input_osc_7(ictx, uri);
+	free(uri);
+}
+
+/* Handle the OSC 9;4 sequence for progress bars and pass on OSC 9;9. */
 static void
 input_osc_9(struct input_ctx *ictx, const char *p)
 {
@@ -3028,6 +3510,10 @@ input_osc_9(struct input_ctx *ictx, const char *p)
 	enum progress_bar_state	 state;
 	int			 progress = 0;
 
+	if (pb[0] == '9' && pb[1] == ';') {
+		input_osc_9_9(ictx, pb + 2);
+		return;
+	}
 	if (*pb++ != '4')
 		return;
 	if (*pb == '\0' || (*pb == ';' && pb[1] == '\0'))
@@ -3079,7 +3565,7 @@ input_osc_10(struct input_ctx *ictx, const char *p)
 			else
 				c = defaults.fg;
 		}
-		input_osc_colour_reply(ictx, 1, 10, 0, c, ictx->input_end);
+		input_osc_colour_reply(ictx, 10, 0, c);
 		return;
 	}
 
@@ -3122,7 +3608,7 @@ input_osc_11(struct input_ctx *ictx, const char *p)
 		if (wp == NULL)
 			return;
 		c = window_pane_get_bg(wp);
-		input_osc_colour_reply(ictx, 1, 11, 0, c, ictx->input_end);
+		input_osc_colour_reply(ictx, 11, 0, c);
 		return;
 	}
 
@@ -3166,7 +3652,7 @@ input_osc_12(struct input_ctx *ictx, const char *p)
 			c = ictx->ctx.s->ccolour;
 			if (c == -1)
 				c = ictx->ctx.s->default_ccolour;
-			input_osc_colour_reply(ictx, 1, 12, 0, c, ictx->input_end);
+			input_osc_colour_reply(ictx, 12, 0, c);
 		}
 		return;
 	}
@@ -3186,130 +3672,330 @@ input_osc_112(struct input_ctx *ictx, const char *p)
 		screen_set_cursor_colour(ictx->ctx.s, -1);
 }
 
+/* Parse the OSC 133 D exit status. */
+static int
+input_osc_133_exit_status(const char *p)
+{
+	const char	*end, *errstr;
+	char		*copy;
+	long long	 status;
+
+	if (p[1] != ';' || p[2] == '\0' || strchr(p + 2, '=') == p + 2)
+		return (-1);
+	end = strchr(p + 2, ';');
+	if (end == p + 2)
+		return (-1);
+	if (end == NULL)
+		copy = xstrdup(p + 2);
+	else
+		copy = xstrndup(p + 2, end - (p + 2));
+	if (strchr(copy, '=') != NULL) {
+		free(copy);
+		return (-1);
+	}
+	status = strtonum(copy, 0, 255, &errstr);
+	free(copy);
+	if (errstr != NULL)
+		return (255);
+	return (status);
+}
+
+/* Parse and clean the URL-encoded command line from OSC 133 C. */
+static char *
+input_osc_133_command_line(const char *p)
+{
+	const char	*end;
+	char		 line[16385], h[3] = { 0 };
+	size_t		 size = 0;
+	u_char		 ch;
+
+	if (p[1] != ';')
+		return (NULL);
+	p += 2;
+	for (;;) {
+		end = strchr(p, ';');
+		if (end == NULL)
+			end = p + strlen(p);
+		if (end - p >= 12 && strncmp(p, "cmdline_url=", 12) == 0)
+			break;
+		if (*end == '\0')
+			return (NULL);
+		p = end + 1;
+	}
+	p += 12;
+	while (p < end) {
+		if (size == sizeof line - 1)
+			return (NULL);
+		ch = *p++;
+		if (ch == '%') {
+			if (end - p < 2 ||
+			    !isxdigit((u_char)p[0]) ||
+			    !isxdigit((u_char)p[1]))
+				return (NULL);
+			h[0] = p[0];
+			h[1] = p[1];
+
+			ch = strtoul(h, NULL, 16);
+			if (ch == '\0')
+				return (NULL);
+			p += 2;
+		}
+		line[size++] = ch;
+	}
+	line[size] = '\0';
+	return (clean_name(line, CLEAN_UNTRUSTED));
+}
+
+/* Fire an OSC 133 command event. */
+static void
+input_fire_command_event(struct window_pane *wp, const char *name)
+{
+	struct event_payload	*ep;
+	struct cmd_find_state	 fs;
+	time_t			 tstart = wp->cmd_start_time, end;
+	time_t			 tend = wp->cmd_end_time;
+
+	ep = event_payload_create();
+	cmd_find_from_pane(&fs, wp, 0);
+	event_payload_set_target(ep, &fs);
+	if (fs.s != NULL)
+		event_payload_set_session(ep, "session", fs.s);
+	if (fs.wl != NULL)
+		event_payload_set_int(ep, "window_index", fs.wl->idx);
+	event_payload_set_window(ep, "window", wp->window);
+	event_payload_set_pane(ep, "pane", wp);
+
+	if (wp->cmd_line != NULL)
+		event_payload_set_string(ep, "command_line", "%s", wp->cmd_line);
+	if (wp->cmd_status != -1)
+		event_payload_set_int(ep, "command_status", wp->cmd_status);
+	if (tstart != 0)
+		event_payload_set_time(ep, "command_start_time", tstart);
+	if (tend != 0)
+		event_payload_set_time(ep, "command_end_time", tend);
+
+	if (tstart != 0) {
+		if (wp->flags & PANE_CMDRUNNING)
+			end = time(NULL);
+		else
+			end = tend;
+		if (end < tstart)
+			end = tstart;
+		end -= tstart;
+		event_payload_set_uint(ep, "command_duration", end);
+	}
+
+	events_fire(name, ep);
+}
+
+/* Record the first primary or secondary prompt marker on a line. */
+static void
+input_osc_133_mark_prompt(struct grid_line *gl, u_int col, const char *p)
+{
+	const char	*cp;
+
+	if (gl == NULL)
+		return;
+	if (gl->flags & (GRID_LINE_START_PROMPT|GRID_LINE_SECOND_PROMPT))
+		return;
+
+	while ((cp = strstr(p, ";k=")) != NULL) {
+		p = cp + 3;
+		if (*p != 's' && *p != 'c')
+			continue;
+		if (p[1] == '\0' || p[1] == ';') {
+			gl->flags |= GRID_LINE_SECOND_PROMPT;
+			break;
+		}
+	}
+	if (cp == NULL)
+		gl->flags |= GRID_LINE_START_PROMPT;
+	gl->osc133_data.prompt_col = col;
+}
+
 /* Handle the OSC 133 sequence. */
 static void
 input_osc_133(struct input_ctx *ictx, const char *p)
 {
-	struct grid		*gd = ictx->ctx.s->grid;
-	u_int			 line = ictx->ctx.s->cy + gd->hsize;
-	struct grid_line	*gl;
+	struct window_pane	*wp = ictx->wp;
+	struct screen		*s = ictx->ctx.s;
+	struct grid		*gd = s->grid;
+	u_int			 line = s->cy + gd->hsize;
+	struct grid_line	*gl = NULL;
+	int			 status;
 
-	if (line > gd->hsize + gd->sy - 1)
-		return;
-	gl = grid_get_line(gd, line);
+	if (line < gd->hsize + gd->sy)
+		gl = grid_get_line(gd, line);
 
 	switch (*p) {
 	case 'A':
-		gl->flags |= GRID_LINE_START_PROMPT;
+	case 'N':
+		input_osc_133_mark_prompt(gl, s->cx, p);
+		if (wp != NULL) {
+			if (*p == 'A' && wp->program_state != NULL) {
+				window_pane_clear_program_status(wp, 0);
+				server_status_window(wp->window);
+				server_redraw_window_borders(wp->window);
+			}
+			wp->last_prompt_time = time(NULL);
+			events_fire_pane("pane-shell-prompt", wp);
+		}
+		break;
+	case 'P':
+		input_osc_133_mark_prompt(gl, s->cx, p);
+		break;
+	case 'B':
+	case 'I':
+		if (gl != NULL && (~gl->flags & GRID_LINE_START_COMMAND)) {
+			gl->flags |= GRID_LINE_START_COMMAND;
+			gl->osc133_data.cmd_col = s->cx;
+		}
 		break;
 	case 'C':
-		gl->flags |= GRID_LINE_START_OUTPUT;
+		if (gl != NULL && (~gl->flags & GRID_LINE_START_OUTPUT)) {
+			gl->flags |= GRID_LINE_START_OUTPUT;
+			gl->osc133_data.out_start_col = s->cx;
+		}
+		if (wp != NULL) {
+			free(wp->cmd_line);
+			wp->cmd_line = input_osc_133_command_line(p);
+			wp->cmd_start_time = time(NULL);
+			wp->cmd_end_time = 0;
+			wp->flags |= PANE_CMDRUNNING;
+			wp->cmd_status = -1;
+			input_fire_command_event(wp, "pane-command-started");
+		}
+		break;
+	case 'D':
+		status = input_osc_133_exit_status(p);
+		if (wp != NULL) {
+			wp->cmd_end_time = time(NULL);
+			wp->flags &= ~PANE_CMDRUNNING;
+			wp->cmd_status = (status != -1 ? status : 0);
+			input_fire_command_event(wp, "pane-command-finished");
+		}
+		if (gl != NULL) {
+			gl->flags |= GRID_LINE_END_OUTPUT;
+			if (status != -1)
+				gl->flags |= GRID_LINE_END_OUTPUT_STATUS;
+			else
+				gl->flags &= ~GRID_LINE_END_OUTPUT_STATUS;
+			gl->osc133_data.out_end_col = s->cx;
+			gl->osc133_data.exit_status = (status != -1 ? status : 0);
+		}
 		break;
 	}
+}
+
+/* Format an OSC 52 clipboard reply string. */
+static char *
+input_clipboard_format(const char *buf, size_t len,
+    enum input_end_type end_type, char clip)
+{
+	const char	*end = input_end_string(end_type);
+	size_t		 endlen, b64len = 0, off = 0;
+	char		*reply;
+	int		 outlen;
+
+	if (buf != NULL && len != 0) {
+		if (len > ((size_t)INT_MAX / 4 - 4) * 3)
+			return (NULL);
+		b64len = 4 * ((len + 2) / 3) + 1;
+	}
+	endlen = strlen(end);
+
+	reply = xmalloc(5 + (clip != 0) + 1 + b64len + endlen + 1);
+	memcpy(reply + off, "\033]52;", 5);
+	off += 5;
+	if (clip != 0)
+		reply[off++] = clip;
+	reply[off++] = ';';
+
+	if (b64len != 0) {
+		outlen = b64_ntop(buf, len, reply + off, b64len);
+		if (outlen == -1) {
+			free(reply);
+			return (NULL);
+		}
+		off += outlen;
+	}
+
+	memcpy(reply + off, end, endlen + 1);
+
+	return (reply);
 }
 
 /* Handle OSC 52 reply. */
 static void
 input_osc_52_reply(struct input_ctx *ictx, char clip)
 {
-	struct bufferevent	*ev = ictx->event;
 	struct paste_buffer	*pb;
 	int			 state;
 	const char		*buf;
 	size_t			 len;
+	char			*reply;
 
 	state = options_get_number(global_options, "get-clipboard");
 	if (state == 0)
 		return;
 	if (state == 1) {
+		if (input_get_event(ictx) == NULL)
+			return;
 		if ((pb = paste_get_top(NULL)) == NULL)
 			return;
 		buf = paste_buffer_data(pb, &len);
-		if (ictx->input_end == INPUT_END_BEL)
-			input_reply_clipboard(ev, buf, len, "\007", clip);
-		else
-			input_reply_clipboard(ev, buf, len, "\033\\", clip);
+		reply = input_clipboard_format(buf, len, ictx->input_end, clip);
+		input_queue_reply(ictx, reply);
 		return;
 	}
-	input_add_request(ictx, INPUT_REQUEST_CLIPBOARD, ictx->input_end);
+	input_add_request(ictx, INPUT_REQUEST_CLIPBOARD, 0);
 }
 
-/*
- * Parse and decode OSC 52 clipboard data. Returns 0 on failure or if handled
- * as a query. On success, returns 1 and sets *out, *outlen, and *flags (caller
- * must free *out).
- */
-static int
-input_osc_52_parse(struct input_ctx *ictx, const char *p, u_char **out,
-    int *outlen, char *clip)
-{
-	const char	*end;
-	size_t		 len;
-	const char	*allow = "cpqs01234567";
-	u_int		 i, j = 0;
-
-	if (options_get_number(global_options, "set-clipboard") != 2)
-		return (0);
-
-	if ((end = strchr(p, ';')) == NULL)
-		return (0);
-	end++;
-	if (*end == '\0')
-		return (0);
-	log_debug("%s: %s", __func__, end);
-
-	for (i = 0; p + i != end; i++) {
-		if (strchr(allow, p[i]) != NULL && strchr(clip, p[i]) == NULL)
-			clip[j++] = p[i];
-	}
-	log_debug("%s: %.*s %s", __func__, (int)(end - p - 1), p, clip);
-
-	if (strcmp(end, "?") == 0) {
-		input_osc_52_reply(ictx, *clip);
-		return (0);
-	}
-
-	len = ((strlen(end) + 3) / 4) * 3;
-	if (len == 0)
-		return (0);
-
-	*out = xmalloc(len);
-	if ((*outlen = b64_pton(end, *out, len)) == -1) {
-		free(*out);
-		*out = NULL;
-		return (0);
-	}
-
-	return (1);
-}
-
-/* Handle the OSC 52 sequence for setting the clipboard. */
+/* Handle the OSC 52 sequence for setting or querying the clipboard. */
 static void
 input_osc_52(struct input_ctx *ictx, const char *p)
 {
 	struct window_pane	*wp = ictx->wp;
 	struct screen_write_ctx	 ctx;
+	const char		*end, *data;
+	const char		 allow[] = "cpqs01234567";
+	char			 clip[sizeof allow] = { 0 };
 	u_char			*out;
+	size_t			 i, clip_len = 0, len;
 	int			 outlen;
-	char			 clip[sizeof "cpqs01234567"] = "";
 
-	if (!input_osc_52_parse(ictx, p, &out, &outlen, clip))
+	if (wp == NULL)
+		return;
+	if (options_get_number(global_options, "set-clipboard") != 2)
 		return;
 
-	if (wp == NULL) {
-		/* Popup window. */
-		if (ictx->c == NULL) {
+	if ((end = strchr(p, ';')) == NULL)
+		return;
+	data = end + 1;
+	if (*data == '\0')
+		return;
+	log_debug("%s: %s", __func__, data);
+
+	for (i = 0; p + i != end; i++) {
+		if (strchr(allow, p[i]) != NULL && strchr(clip, p[i]) == NULL)
+			clip[clip_len++] = p[i];
+	}
+	log_debug("%s: %.*s %s", __func__, (int)(end - p), p, clip);
+
+	if (strcmp(data, "?") == 0)
+		input_osc_52_reply(ictx, clip[0]);
+	else {
+		len = ((strlen(data) + 3) / 4) * 3;
+		out = xmalloc(len);
+		if ((outlen = b64_pton(data, out, len)) == -1) {
 			free(out);
 			return;
 		}
-		tty_set_selection(&ictx->c->tty, clip, out, outlen);
-		paste_add(NULL, out, outlen);
-	} else {
-		/* Normal window. */
+
 		screen_write_start_pane(&ctx, wp, NULL);
 		screen_write_setselection(&ctx, clip, out, outlen);
 		screen_write_stop(&ctx);
-		notify_pane("pane-set-clipboard", wp);
+		events_fire_pane("pane-set-clipboard", wp);
 		paste_add(NULL, out, outlen);
 	}
 }
@@ -3351,40 +4037,11 @@ input_osc_104(struct input_ctx *ictx, const char *p)
 	free(copy);
 }
 
-/* Send a clipboard reply. */
-void
-input_reply_clipboard(struct bufferevent *bev, const char *buf, size_t len,
-    const char *end, char clip)
-{
-	char	*out = NULL;
-	int	 outlen = 0;
-
-	if (buf != NULL && len != 0) {
-		if (len >= ((size_t)INT_MAX * 3 / 4) - 1)
-			return;
-		outlen = 4 * ((len + 2) / 3) + 1;
-		out = xmalloc(outlen);
-		if ((outlen = b64_ntop(buf, len, out, outlen)) == -1) {
-			free(out);
-			return;
-		}
-	}
-
-	bufferevent_write(bev, "\033]52;", 5);
-	if (clip != 0)
-		bufferevent_write(bev, &clip, 1);
-	bufferevent_write(bev, ";", 1);
-	if (outlen != 0)
-		bufferevent_write(bev, out, outlen);
-	bufferevent_write(bev, end, strlen(end));
-	free(out);
-}
-
 /* Set input buffer size. */
 void
 input_set_buffer_size(size_t buffer_size)
 {
-	log_debug("%s: %lu -> %lu", __func__, input_buffer_size, buffer_size);
+	log_debug("%s: %zu -> %zu", __func__, input_buffer_size, buffer_size);
 	input_buffer_size = buffer_size;
 }
 
@@ -3397,14 +4054,18 @@ input_request_timer_callback(__unused int fd, __unused short events, void *arg)
 	uint64_t		 t = get_timer();
 
 	TAILQ_FOREACH_SAFE(ir, &ictx->requests, entry, ir1) {
-		if (ir->t >= t - INPUT_REQUEST_TIMEOUT)
+		if (ir->reply != NULL) {
+			input_send_reply(ictx, ir->reply);
+			input_free_request(ir);
 			continue;
-		if (ir->type == INPUT_REQUEST_QUEUE)
-			input_send_reply(ir->ictx, ir->data);
-		input_free_request(ir);
-	}
-	if (ictx->request_count != 0)
+		}
+		if (t - ir->t >= INPUT_REQUEST_TIMEOUT) {
+			input_free_request(ir);
+			continue;
+		}
 		input_start_request_timer(ictx);
+		break;
+	}
 }
 
 /* Start the request timer. */
@@ -3413,8 +4074,8 @@ input_start_request_timer(struct input_ctx *ictx)
 {
 	struct timeval	tv = { .tv_sec = 0, .tv_usec = 100000 };
 
-	event_del(&ictx->request_timer);
-	event_add(&ictx->request_timer, &tv);
+	if (!evtimer_pending(&ictx->request_timer, NULL))
+		evtimer_add(&ictx->request_timer, &tv);
 }
 
 /* Create a request. */
@@ -3423,13 +4084,14 @@ input_make_request(struct input_ctx *ictx, enum input_request_type type)
 {
 	struct input_request	*ir;
 
-	ir = xcalloc (1, sizeof *ir);
+	ir = xcalloc(1, sizeof *ir);
 	ir->type = type;
 	ir->ictx = ictx;
-	ir->t = get_timer();
-
-	if (++ictx->request_count == 1)
+	ictx->request_count++;
+	if (type != INPUT_REQUEST_QUEUE) {
+		ir->t = get_timer();
 		input_start_request_timer(ictx);
+	}
 	TAILQ_INSERT_TAIL(&ictx->requests, ir, entry);
 
 	return (ir);
@@ -3444,10 +4106,11 @@ input_free_request(struct input_request *ir)
 	if (ir->c != NULL)
 		TAILQ_REMOVE(&ir->c->input_requests, ir, centry);
 
-	ictx->request_count--;
+	if (--ictx->request_count == 0)
+		event_del(&ictx->request_timer);
 	TAILQ_REMOVE(&ictx->requests, ir, entry);
 
-	free(ir->data);
+	free(ir->reply);
 	free(ir);
 }
 
@@ -3502,37 +4165,48 @@ input_add_request(struct input_ctx *ictx, enum input_request_type type, int idx)
 }
 
 /* Handle a palette reply. */
-static void
+static char *
 input_request_palette_reply(struct input_request *ir, void *data)
 {
 	struct input_request_palette_data	*pd = data;
 
-	input_osc_colour_reply(ir->ictx, 0, 4, pd->idx, pd->c, ir->end);
+	return (input_osc_colour_format(4, pd->idx, pd->c, ir->end));
 }
 
 /* Handle a clipboard reply. */
-static void
+static char *
 input_request_clipboard_reply(struct input_request *ir, void *data)
 {
-	struct input_ctx			*ictx = ir->ictx;
-	struct bufferevent			*ev = ictx->event;
 	struct input_request_clipboard_data	*cd = data;
 	int					 state;
 	char					*copy;
 
 	state = options_get_number(global_options, "get-clipboard");
 	if (state == 0 || state == 1)
-		return;
-	if (state == 3) {
+		return (NULL);
+	if (state == 3 && cd->len != 0) {
 		copy = xmalloc(cd->len);
 		memcpy(copy, cd->buf, cd->len);
 		paste_add(NULL, copy, cd->len);
 	}
+	if (input_get_event(ir->ictx) == NULL)
+		return (NULL);
 
-	if (ir->idx == INPUT_END_BEL)
-		input_reply_clipboard(ev, cd->buf, cd->len, "\007", cd->clip);
-	else
-		input_reply_clipboard(ev, cd->buf, cd->len, "\033\\", cd->clip);
+	return (input_clipboard_format(cd->buf, cd->len, ir->end, cd->clip));
+}
+
+/* Flush leading ready replies up to the next pending request. */
+static void
+input_flush_queue(struct input_ctx *ictx)
+{
+	struct input_request	*ir, *ir1;
+
+	TAILQ_FOREACH_SAFE(ir, &ictx->requests, entry, ir1) {
+		if (ir->reply == NULL)
+			break;
+		input_send_reply(ictx, ir->reply);
+		input_free_request(ir);
+	}
 }
 
 /* Handle a reply to a request. */
@@ -3541,43 +4215,36 @@ input_request_reply(struct client *c, enum input_request_type type, void *data)
 {
 	struct input_request			*ir, *ir1, *found = NULL;
 	struct input_request_palette_data	*pd = data;
-	int					 complete = 0;
+	struct input_ctx			*ictx;
+	char					*reply = NULL;
 
 	TAILQ_FOREACH_SAFE(ir, &c->input_requests, centry, ir1) {
-		if (ir->type != type) {
-			input_free_request(ir);
+		if (ir->type != type)
 			continue;
-		}
-		if (type == INPUT_REQUEST_PALETTE) {
-			if (pd->idx != ir->idx) {
-				input_free_request(ir);
-				continue;
-			}
+		if (type != INPUT_REQUEST_PALETTE || pd->idx == ir->idx) {
 			found = ir;
 			break;
 		}
-		if (type == INPUT_REQUEST_CLIPBOARD) {
-			found = ir;
-			break;
-		}
+		ictx = ir->ictx;
+		input_free_request(ir);
+		input_flush_queue(ictx);
 	}
 	if (found == NULL)
 		return;
 
-	TAILQ_FOREACH_SAFE(ir, &found->ictx->requests, entry, ir1) {
-		if (complete && ir->type != INPUT_REQUEST_QUEUE)
-			break;
-		if (ir->type == INPUT_REQUEST_QUEUE)
-			input_send_reply(ir->ictx, ir->data);
-		else if (ir == found) {
-			if (ir->type == INPUT_REQUEST_PALETTE)
-				input_request_palette_reply(ir, data);
-			else if (ir->type == INPUT_REQUEST_CLIPBOARD)
-				input_request_clipboard_reply(ir, data);
-			complete = 1;
-		}
-		input_free_request(ir);
+	ictx = found->ictx;
+	if (found->type == INPUT_REQUEST_PALETTE)
+		reply = input_request_palette_reply(found, data);
+	else if (found->type == INPUT_REQUEST_CLIPBOARD)
+		reply = input_request_clipboard_reply(found, data);
+	if (reply == NULL)
+		input_free_request(found);
+	else {
+		TAILQ_REMOVE(&found->c->input_requests, found, centry);
+		found->c = NULL;
+		found->reply = reply;
 	}
+	input_flush_queue(ictx);
 }
 
 /* Cancel pending requests for client. */
@@ -3585,9 +4252,13 @@ void
 input_cancel_requests(struct client *c)
 {
 	struct input_request	*ir, *ir1;
+	struct input_ctx	*ictx;
 
-	TAILQ_FOREACH_SAFE(ir, &c->input_requests, centry, ir1)
+	TAILQ_FOREACH_SAFE(ir, &c->input_requests, centry, ir1) {
+		ictx = ir->ictx;
 		input_free_request(ir);
+		input_flush_queue(ictx);
+	}
 }
 
 /* Report current theme. */
@@ -3603,11 +4274,11 @@ input_report_current_theme(struct input_ctx *ictx)
 		switch (wp->last_theme) {
 		case THEME_DARK:
 			log_debug("%s: %%%u dark theme", __func__, wp->id);
-			input_reply(ictx, 0, "\033[?997;1n");
+			input_reply(ictx, "\033[?997;1n");
 			break;
 		case THEME_LIGHT:
 			log_debug("%s: %%%u light theme", __func__, wp->id);
-			input_reply(ictx, 0, "\033[?997;2n");
+			input_reply(ictx, "\033[?997;2n");
 			break;
 		case THEME_UNKNOWN:
 			log_debug("%s: %%%u unknown theme", __func__, wp->id);

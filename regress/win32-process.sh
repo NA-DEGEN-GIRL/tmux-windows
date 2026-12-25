@@ -125,6 +125,15 @@ case "$R" in
 *) fail "Ctrl-C interrupts a pane command: '$R'" ;;
 esac
 
+# 2b. Ctrl-C ends a client that is waiting for the server, with status 1.
+$TMUX new-window -d -n cw -- "$WTMUX" -L$LABEL display -p client-waits '\;' \
+    wait-for never
+wait_for "\$TMUX capture-pane -p -t cw | grep -c client-waits" 1 >/dev/null
+$TMUX send-keys -t cw C-c
+R=$(wait_dead cw)
+[ "$R" = "1 1 " ] && pass "Ctrl-C ends a waiting client" ||
+	fail "Ctrl-C ends a waiting client: '$R'"
+
 # 3. The session environment reaches jobs and panes, hidden variables do
 # not, and Path is there once. run-shell -t shows its output in the pane,
 # so use if-shell to test with a target.

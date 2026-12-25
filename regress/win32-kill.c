@@ -17,9 +17,27 @@
 #include "tmux.h"
 
 /* What win32-process.c needs from the rest of tmux. */
-void
-log_debug(__unused const char *fmt, ...)
+int
+log_get_level(void)
 {
+	return (0);
+}
+
+void
+log_dodebug(__unused const char *fmt, ...)
+{
+}
+
+__dead void
+fatal(const char *fmt, ...)
+{
+	va_list	ap;
+
+	va_start(ap, fmt);
+	vfprintf(stderr, fmt, ap);
+	va_end(ap);
+	fprintf(stderr, ": %s\n", strerror(errno));
+	exit(2);
 }
 
 __dead void

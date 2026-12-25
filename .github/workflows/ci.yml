@@ -81,6 +81,80 @@ jobs:
           path: |
             build/${{ matrix.config }}/tmux.exe
 
+  # Image support is off by default because it needs more libraries. Check
+  # that it still builds and starts.
+  images:
+    runs-on: windows-latest
+    env:
+      VCPKG_DEFAULT_TRIPLET: x64-windows-static
+      VCPKG_DEFAULT_BINARY_CACHE: ${{ github.workspace }}/vcpkg-cache
+
+    steps:
+      - uses: actions/checkout@v7
+
+      - name: Create vcpkg binary cache directory
+        shell: pwsh
+        run: New-Item -ItemType Directory -Path "${{ env.VCPKG_DEFAULT_BINARY_CACHE }}" -Force
+
+      - name: Restore vcpkg binary cache
+        uses: actions/cache@v6
+        with:
+          path: ${{ env.VCPKG_DEFAULT_BINARY_CACHE }}
+          key: vcpkg-images-x64-windows-static-${{ hashFiles('vcpkg.json', 'CMakeLists.txt') }}
+          restore-keys: |
+            vcpkg-images-x64-windows-static-
+            vcpkg-x64-windows-static-
+
+      - name: Configure CMake
+        shell: pwsh
+        run: |
+          cmake -S . -B build `
+            -DCMAKE_TOOLCHAIN_FILE="$env:VCPKG_INSTALLATION_ROOT/scripts/buildsystems/vcpkg.cmake" `
+            -DVCPKG_TARGET_TRIPLET=x64-windows-static `
+            -DTMUX_ENABLE_IMAGES=ON
+
+      - name: Build
+        shell: pwsh
+        run: cmake --build build --config Release
+
+      - name: Run native unit tests
+        shell: pwsh
+        run: ctest --test-dir build -C Release -L unit --output-on-failure
+
+      - name: Run some regression tests
+        shell: bash
+        timeout-minutes: 15
+        run: |
+          TEST_TMUX=./build/Release/tmux.exe TMUX_TEST_PREFIX=ci-images \
+            sh regress/win32-run-all.sh basic text
+
+  # The builds above have no bison and use the committed cmd-parse.c, so it
+  # must be exactly what bison makes of cmd-parse.y.
+  parser:
+    runs-on: ubuntu-24.04
+
+    steps:
+      - uses: actions/checkout@v7
+
+      - name: Install bison
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y bison
+
+      - name: Compare cmd-parse.c with cmd-parse.y
+        run: |
+          cmake -DBISON_EXECUTABLE="$(command -v bison)" -DINPUT=cmd-parse.y \
+            -DOUTPUT="$RUNNER_TEMP/cmd-parse.c" -DNO_LINES=ON \
+            -P win32/cmd-parse.cmake
+          diff -u cmd-parse.c "$RUNNER_TEMP/cmd-parse.c"
+
+      - name: Upload the generated cmd-parse.c
+        if: failure()
+        uses: actions/upload-artifact@v7
+        with:
+          name: cmd-parse.c
+          path: ${{ runner.temp }}/cmd-parse.c
+
   release:
     needs: build-and-test
     if: startsWith(github.ref, 'refs/tags/v')

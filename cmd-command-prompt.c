@@ -1,4 +1,4 @@
-/* $OpenBSD$ */
+/* $OpenBSD: cmd-command-prompt.c,v 1.79 2026/12/02 15:08:43 nicm Exp $ */
 
 /*
  * Copyright (c) 2008 Nicholas Marriott <nicholas.marriott@gmail.com>
@@ -40,6 +40,7 @@ static void	cmd_command_prompt_free(void *);
 
 const struct cmd_entry cmd_command_prompt_entry = {
 	.name = "command-prompt",
+	.description = "Open an interactive command prompt.",
 	.alias = NULL,
 
 	.args = { "1CbeFiklI:NPp:t:T:", 0, 1, cmd_command_prompt_args_parse },
@@ -85,6 +86,7 @@ cmd_command_prompt_exec(struct cmd *self, struct cmdq_item *item)
 	struct args			*args = cmd_get_args(self);
 	struct client			*tc = cmdq_get_target_client(item);
 	struct cmd_find_state		*target = cmdq_get_target(item);
+	struct cmd_find_state		*current = cmdq_get_current(item);
 	const char			*type, *s, *input;
 	struct cmd_command_prompt_cdata *cdata;
 	char				*tmp, *prompts, *prompt, *next_prompt;
@@ -183,6 +185,10 @@ cmd_command_prompt_exec(struct cmd *self, struct cmdq_item *item)
 		    cmd_command_prompt_free, cdata, cdata->flags,
 		    cdata->prompt_type);
 	} else {
+		if (args_has(args, 'I') &&
+		    !args_has(args, 't') &&
+		    cmd_find_valid_state(current))
+			target = current;
 		status_prompt_set(tc, target, cdata->prompts[0].prompt,
 		    cdata->prompts[0].input, cmd_command_prompt_callback,
 		    cmd_command_prompt_free, cdata, cdata->flags,
@@ -191,6 +197,7 @@ cmd_command_prompt_exec(struct cmd *self, struct cmdq_item *item)
 
 	if (!wait)
 		return (CMD_RETURN_NORMAL);
+	cmdq_add_flags(item, CMDQ_PROMPT);
 	return (CMD_RETURN_WAIT);
 }
 
@@ -242,9 +249,11 @@ cmd_command_prompt_callback(struct client *c, void *data, const char *s,
 	} else if (item == NULL) {
 		new_item = cmdq_get_command(cmdlist, NULL);
 		cmdq_append(c, new_item);
+		cmd_list_free(cmdlist);
 	} else {
 		new_item = cmdq_get_command(cmdlist, cmdq_get_state(item));
 		cmdq_insert_after(item, new_item);
+		cmd_list_free(cmdlist);
 	}
 	cmd_free_argv(argc, argv);
 

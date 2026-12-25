@@ -1,4 +1,4 @@
-/* $OpenBSD$ */
+/* $OpenBSD: proc.c,v 1.33 2026/12/17 09:36:05 nicm Exp $ */
 
 /*
  * Copyright (c) 2015 Nicholas Marriott <nicholas.marriott@gmail.com>
@@ -37,6 +37,11 @@
 #include <ncurses.h>
 #endif
 
+#ifdef HAVE_JEMALLOC
+#define JEMALLOC_MANGLE
+#include <jemalloc/jemalloc.h>
+#endif
+
 #include "tmux.h"
 
 struct tmuxproc {
@@ -64,6 +69,7 @@ struct tmuxpeer {
 	struct event	 event;
 	uid_t		 uid;
 	gid_t		 gid;
+	int		 version;
 
 	int		 flags;
 #define PEER_BAD 0x1
@@ -81,7 +87,7 @@ static void
 proc_event_cb(__unused int fd, short events, void *arg)
 {
 	struct tmuxpeer	*peer = arg;
-	ssize_t		 n;
+	int		 n;
 	struct imsg	 imsg;
 
 	if (!(peer->flags & PEER_BAD) && (events & EV_READ)) {
@@ -90,7 +96,7 @@ proc_event_cb(__unused int fd, short events, void *arg)
 			return;
 		}
 		for (;;) {
-			if ((n = imsg_get(&peer->ibuf, &imsg)) == -1) {
+			if ((n = imsgbuf_get(&peer->ibuf, &imsg)) == -1) {
 				peer->dispatchcb(NULL, peer->arg);
 				return;
 			}
@@ -146,12 +152,16 @@ peer_check_version(struct tmuxpeer *peer, struct imsg *imsg)
 	int	version;
 
 	version = imsg->hdr.peerid & 0xff;
+	if (peer->version == -1) {
+		peer->version = version;
+		log_debug("peer %p protocol version %d", peer, version);
+		if (imsg->hdr.type == MSG_HELLO && version >= 8)
+			return (0);
+	}
 	if (imsg->hdr.type != MSG_VERSION && version != PROTOCOL_VERSION) {
 		log_debug("peer %p bad version %d", peer, version);
-
 		proc_send(peer, MSG_VERSION, -1, NULL, 0);
 		peer->flags |= PEER_BAD;
-
 		return (-1);
 	}
 	return (0);
@@ -196,6 +206,10 @@ proc_start(const char *name)
 {
 	struct tmuxproc	*tp;
 	struct utsname	 u;
+#ifdef HAVE_JEMALLOC
+	const char	*version;
+	size_t		 size = sizeof version;
+#endif
 
 	log_open(name);
 	setproctitle("%s (%s)", name, socket_path);
@@ -210,6 +224,11 @@ proc_start(const char *name)
 	    event_get_method());
 #ifdef HAVE_UTF8PROC
 	log_debug("using utf8proc %s", utf8proc_version());
+#endif
+#ifdef HAVE_JEMALLOC
+	if (mallctl("version", &version, &size, NULL, 0) != 0)
+		version = "(unknown version)";
+	log_debug("using jemalloc %s", version);
 #endif
 #ifdef NCURSES_VERSION
 	log_debug("using ncurses %s %06u", NCURSES_VERSION, NCURSES_VERSION_PATCH);
@@ -347,6 +366,7 @@ proc_add_peer(struct tmuxproc *tp, int fd,
 
 	peer = xcalloc(1, sizeof *peer);
 	peer->parent = tp;
+	peer->version = -1;
 
 	peer->dispatchcb = dispatchcb;
 	peer->arg = arg;
