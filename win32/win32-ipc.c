@@ -1440,16 +1440,12 @@ launch_append_arg(wchar_t **cmd, size_t *len, const wchar_t *arg)
 	*len = out - *cmd;
 }
 
-/*
- * Build an environment block of the current environment plus a marker so the
- * new process knows it was started automatically by a client.
- */
+/* Build an environment block of the current environment plus a marker. */
 static wchar_t *
-launch_environment(void)
+launch_environment(const wchar_t *value)
 {
-	static const wchar_t	 marker[] = L"TMUX_WIN32_AUTOSTART=1";
-	wchar_t			*env, *p, *block, *out;
-	size_t			 len = 0, n;
+	wchar_t	*env, *p, *block, *out, marker[64];
+	size_t	 len = 0, n;
 
 	if ((env = GetEnvironmentStringsW()) == NULL)
 		return (NULL);
@@ -1465,12 +1461,152 @@ launch_environment(void)
 		memcpy(out, p, (n + 1) * sizeof *out);
 		out += n + 1;
 	}
-	memcpy(out, marker, sizeof marker);
-	out += nitems(marker);
+	_snwprintf_s(marker, nitems(marker), _TRUNCATE,
+	    L"TMUX_WIN32_AUTOSTART=%ls", value);
+	n = wcslen(marker) + 1;
+	memcpy(out, marker, n * sizeof *out);
+	out += n;
 	*out = L'\0';
 
 	FreeEnvironmentStringsW(env);
 	return (block);
+}
+
+/*
+ * Start a detached process with the given standard input, output and error,
+ * the only handles it inherits, and TMUX_WIN32_AUTOSTART set to value. Returns
+ * its handle, or NULL with the reason in GetLastError.
+ */
+static HANDLE
+launch_process(wchar_t *cmd, const wchar_t *value, HANDLE *handles)
+{
+	STARTUPINFOEXW			 si;
+	PROCESS_INFORMATION		 pi;
+	LPPROC_THREAD_ATTRIBUTE_LIST	 attrs;
+	SIZE_T				 size = 0;
+	wchar_t				*env;
+	DWORD				 flags, error;
+	int				 ok;
+
+	InitializeProcThreadAttributeList(NULL, 1, 0, &size);
+	attrs = xmalloc(size);
+	if (!InitializeProcThreadAttributeList(attrs, 1, 0, &size)) {
+		error = GetLastError();
+		free(attrs);
+		SetLastError(error);
+		return (NULL);
+	}
+	ok = UpdateProcThreadAttribute(attrs, 0,
+	    PROC_THREAD_ATTRIBUTE_HANDLE_LIST, handles, 3 * sizeof *handles,
+	    NULL, NULL);
+
+	memset(&si, 0, sizeof si);
+	si.StartupInfo.cb = sizeof si;
+	si.StartupInfo.dwFlags = STARTF_USESTDHANDLES;
+	si.StartupInfo.hStdInput = handles[0];
+	si.StartupInfo.hStdOutput = handles[1];
+	si.StartupInfo.hStdError = handles[2];
+	si.lpAttributeList = attrs;
+	memset(&pi, 0, sizeof pi);
+
+	env = launch_environment(value);
+	flags = DETACHED_PROCESS|CREATE_NO_WINDOW|CREATE_UNICODE_ENVIRONMENT|
+	    EXTENDED_STARTUPINFO_PRESENT;
+
+	/*
+	 * CREATE_BREAKAWAY_FROM_JOB detaches the server from any job object
+	 * the parent belongs to (e.g., sshd's session job). Without this,
+	 * closing an SSH connection kills the tmux server along with all
+	 * processes in the job. Fall back without the flag if the job
+	 * doesn't allow breakaway (ERROR_ACCESS_DENIED).
+	 */
+	if (ok) {
+		ok = CreateProcessW(NULL, cmd, NULL, NULL, TRUE,
+		    flags|CREATE_BREAKAWAY_FROM_JOB, env, NULL,
+		    &si.StartupInfo, &pi);
+		if (!ok && GetLastError() == ERROR_ACCESS_DENIED) {
+			ok = CreateProcessW(NULL, cmd, NULL, NULL, TRUE, flags,
+			    env, NULL, &si.StartupInfo, &pi);
+		}
+	}
+	error = GetLastError();
+	free(env);
+	DeleteProcThreadAttributeList(attrs);
+	free(attrs);
+	if (!ok) {
+		SetLastError(error);
+		return (NULL);
+	}
+	CloseHandle(pi.hThread);
+	return (pi.hProcess);
+}
+
+/*
+ * Start the server through a process that exits at once, as a daemon does on
+ * Unix. Otherwise the server would be a child of this client, and what ends
+ * the client together with its descendants (taskkill /T, or kill and timeout
+ * in Git Bash) would end the server and all its sessions too. See
+ * win32_launch_relay for the other side.
+ */
+static HANDLE
+launch_through_relay(wchar_t *cmd, HANDLE *handles)
+{
+	HANDLE	relay, process = NULL;
+	wchar_t	value[32];
+	DWORD	code = 0;
+
+	_snwprintf_s(value, nitems(value), _TRUNCATE, L"relay%lu",
+	    (u_long)GetCurrentProcessId());
+	relay = launch_process(cmd, value, handles);
+	if (relay == NULL)
+		return (NULL);
+	if (WaitForSingleObject(relay, 30000) != WAIT_OBJECT_0)
+		TerminateProcess(relay, 0);
+	else if (GetExitCodeProcess(relay, &code))
+		process = (HANDLE)(ULONG_PTR)code;
+	CloseHandle(relay);
+
+	/* Anything but the handle of a process means it failed. */
+	if (process != NULL && GetProcessId(process) == 0)
+		process = NULL;
+	return (process);
+}
+
+/*
+ * If this process is only there to start the server, start it with the same
+ * command line, give the client a handle to it and exit with that handle
+ * (handles fit in 32 bits), or with 0 on failure.
+ */
+void
+win32_launch_relay(void)
+{
+	HANDLE	 client, process, copy = NULL, handles[3];
+	wchar_t	 value[32], *cmd;
+	DWORD	 n;
+
+	n = GetEnvironmentVariableW(L"TMUX_WIN32_AUTOSTART", value,
+	    nitems(value));
+	if (n == 0 || n >= nitems(value) || wcsncmp(value, L"relay", 5) != 0)
+		return;
+
+	client = OpenProcess(PROCESS_DUP_HANDLE, FALSE,
+	    wcstoul(value + 5, NULL, 10));
+	cmd = _wcsdup(GetCommandLineW());
+	if (client == NULL || cmd == NULL)
+		ExitProcess(0);
+	handles[0] = GetStdHandle(STD_INPUT_HANDLE);
+	handles[1] = GetStdHandle(STD_OUTPUT_HANDLE);
+	handles[2] = GetStdHandle(STD_ERROR_HANDLE);
+	process = launch_process(cmd, L"1", handles);
+	if (process == NULL)
+		ExitProcess(0);
+	if (!DuplicateHandle(GetCurrentProcess(), process, client, &copy, 0,
+	    FALSE, DUPLICATE_SAME_ACCESS)) {
+		/* The client has gone or will start another. */
+		TerminateProcess(process, 1);
+		ExitProcess(0);
+	}
+	ExitProcess((DWORD)(ULONG_PTR)copy);
 }
 
 /*
@@ -1482,21 +1618,16 @@ launch_environment(void)
 HANDLE
 win32_launch_server(int argc, char **argv, const char *errpath, char **cause)
 {
-	STARTUPINFOEXW			 si;
-	PROCESS_INFORMATION		 pi;
-	SECURITY_ATTRIBUTES		 sa;
-	LPPROC_THREAD_ATTRIBUTE_LIST	 attrs = NULL;
-	SIZE_T				 attrs_size = 0;
-	HANDLE				 handles[3], nul_in, nul_out, err;
-	wchar_t				 exe[32768], *cmd = NULL, *arg, *env;
-	wchar_t				*wpath;
-	size_t				 len = 0;
-	DWORD				 flags, error, n;
-	char				*msg;
-	int				 i, ok;
+	SECURITY_ATTRIBUTES	 sa;
+	HANDLE			 handles[3], nul_in, nul_out, err;
+	HANDLE			 process = NULL;
+	wchar_t			 exe[32768], *cmd = NULL, *arg, *wpath;
+	size_t			 len = 0;
+	DWORD			 n;
+	char			*msg;
+	int			 i;
 
 	*cause = NULL;
-	memset(&pi, 0, sizeof pi);
 	n = GetModuleFileNameW(NULL, exe, nitems(exe));
 	if (n == 0 || n == nitems(exe)) {
 		xasprintf(cause, "can't find tmux executable");
@@ -1540,64 +1671,21 @@ win32_launch_server(int argc, char **argv, const char *errpath, char **cause)
 		goto out;
 	}
 
-	/* Only the three standard handles are inherited. */
 	handles[0] = nul_in;
 	handles[1] = nul_out;
 	handles[2] = err;
-	InitializeProcThreadAttributeList(NULL, 1, 0, &attrs_size);
-	attrs = xmalloc(attrs_size);
-	if (!InitializeProcThreadAttributeList(attrs, 1, 0, &attrs_size)) {
-		free(attrs);
-		attrs = NULL;
-	} else if (!UpdateProcThreadAttribute(attrs, 0,
-	    PROC_THREAD_ATTRIBUTE_HANDLE_LIST, handles, sizeof handles, NULL,
-	    NULL)) {
-		DeleteProcThreadAttributeList(attrs);
-		free(attrs);
-		attrs = NULL;
+	process = launch_through_relay(cmd, handles);
+	if (process == NULL) {
+		log_debug("%s: starting the server directly", __func__);
+		process = launch_process(cmd, L"1", handles);
 	}
-
-	memset(&si, 0, sizeof si);
-	si.StartupInfo.cb = sizeof si;
-	si.StartupInfo.dwFlags = STARTF_USESTDHANDLES;
-	si.StartupInfo.hStdInput = nul_in;
-	si.StartupInfo.hStdOutput = nul_out;
-	si.StartupInfo.hStdError = err;
-	si.lpAttributeList = attrs;
-	memset(&pi, 0, sizeof pi);
-
-	env = launch_environment();
-	flags = DETACHED_PROCESS|CREATE_NO_WINDOW|CREATE_UNICODE_ENVIRONMENT;
-	if (attrs != NULL)
-		flags |= EXTENDED_STARTUPINFO_PRESENT;
-
-	/*
-	 * CREATE_BREAKAWAY_FROM_JOB detaches the server from any job object
-	 * the parent belongs to (e.g., sshd's session job). Without this,
-	 * closing an SSH connection kills the tmux server along with all
-	 * processes in the job. Fall back without the flag if the job
-	 * doesn't allow breakaway (ERROR_ACCESS_DENIED).
-	 */
-	ok = CreateProcessW(NULL, cmd, NULL, NULL, attrs != NULL,
-	    flags|CREATE_BREAKAWAY_FROM_JOB, env, NULL, &si.StartupInfo, &pi);
-	if (!ok && GetLastError() == ERROR_ACCESS_DENIED) {
-		ok = CreateProcessW(NULL, cmd, NULL, NULL, attrs != NULL,
-		    flags, env, NULL, &si.StartupInfo, &pi);
-	}
-	if (!ok) {
-		error = GetLastError();
-		msg = win32_ipc_strerror(error);
+	if (process == NULL) {
+		msg = win32_ipc_strerror(GetLastError());
 		xasprintf(cause, "can't start server (%s)", msg);
 		free(msg);
-	} else
-		CloseHandle(pi.hThread);
-	free(env);
+	}
 
 out:
-	if (attrs != NULL) {
-		DeleteProcThreadAttributeList(attrs);
-		free(attrs);
-	}
 	if (nul_in != INVALID_HANDLE_VALUE)
 		CloseHandle(nul_in);
 	if (nul_out != INVALID_HANDLE_VALUE)
@@ -1605,9 +1693,7 @@ out:
 	if (err != INVALID_HANDLE_VALUE)
 		CloseHandle(err);
 	free(cmd);
-	if (*cause != NULL)
-		return (NULL);
-	return (pi.hProcess);
+	return (process);
 }
 
 /*

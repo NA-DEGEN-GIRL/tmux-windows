@@ -4,13 +4,15 @@
 # environment and working directory children get, which handles they
 # inherit, Ctrl-C, many concurrent and short-lived children (exits must
 # all be seen and the server must stay idle) and killing whole process
-# trees with a pane, while a server started from a pane survives.
+# trees with a pane, while a server started from a pane survives, as it does
+# the end of the client that started it.
 # Must be run on Windows (Git Bash).
 
 CMD_EXE=$(cygpath -w "$(command -v cmd.exe)")
 PS_EXE=$(command -v powershell.exe)
 WPS_EXE=$(cygpath -w "$PS_EXE")
 PING_EXE=$(cygpath -w "$(command -v ping.exe)")
+TASKKILL_EXE=$(command -v taskkill.exe)
 
 PATH=/bin:/usr/bin
 TERM=screen
@@ -327,6 +329,38 @@ sleep 2
 $TMUX2 has -t x 2>/dev/null && pass "server started in a pane survives it" ||
 	fail "server started in a pane survives it"
 $TMUX2 kill-server 2>/dev/null
+
+# 13. A server is no descendant of the client that started it, so it survives
+# when that is ended with all its descendants: Git Bash's kill does this to
+# native programs, as taskkill /T does. Bash gives a command in the background
+# no input by itself, but the client needs the console.
+cat >"$OUT/start.sh" <<'EOF'
+exec 3<&0
+"$1" -L"$2" -fNUL new -s x <&3 &
+echo $! >"$3"
+wait
+EOF
+for how in kill taskkill; do
+	rm -f "$OUT/client.pid"
+	$TMUX new-window -d -n starter -- "$BASH_EXE" "$OUT/start.sh" \
+	    "$WTMUX" "$LABEL-2" "$OUT/client.pid"
+	R=$(wait_for "\$TMUX2 list-clients 2>/dev/null | wc -l" 1)
+	[ "$R" = 1 ] || fail "client that starts a server did not attach"
+	if [ $how = kill ]; then
+		kill -9 "$(cat "$OUT/client.pid")"
+	else
+		PID=$($TMUX2 list-clients -F '#{client_pid}' | tr -d '\r')
+		"$TASKKILL_EXE" //F //T //PID "$PID" >/dev/null 2>&1
+	fi
+	R=$(wait_for "\$TMUX2 list-clients 2>/dev/null | wc -l" 0)
+	[ "$R" = 0 ] || fail "client was not ended by $how"
+	sleep 1
+	$TMUX2 has -t x 2>/dev/null &&
+		pass "server survives $how of the client that started it" ||
+		fail "server survives $how of the client that started it"
+	$TMUX2 kill-server 2>/dev/null
+	$TMUX kill-window -t starter
+done
 
 $TMUX has -t s || fail "server is not running at the end"
 $TMUX kill-server 2>/dev/null

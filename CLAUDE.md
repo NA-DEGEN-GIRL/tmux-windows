@@ -98,7 +98,7 @@ exit 77 means skipped:
 - `win32-ipc.sh` — client/server IPC: autostart args, auth, concurrency, label checks, foreign pipes
 - `win32-files.sh` — client file I/O (`load-buffer`, `save-buffer`, `source-file`, `source -n`, `-`), forms of path, wildcards, home directory
 - `win32-jobs.sh` — run-shell/if-shell/#()/pipe-pane/copy-pipe, shell quoting, exit status, UTF-8 output
-- `win32-process.sh` — pane processes: last output, Ctrl-C, environment, cwd, process tree kills
+- `win32-process.sh` — pane processes: last output, Ctrl-C, environment, cwd, process tree kills, servers surviving their first client
 - `win32-popup.sh` — display-popup close, Ctrl-C, resize, a missing program, pasting, titles and exit statuses
 - `win32-text.sh` — strftime, regex, fnmatch, widths, terminal features, OSC 52, buffer editor
 - `win32-unicode.sh` — Korean/UTF-8 arguments, names, paths and input (8 tests)

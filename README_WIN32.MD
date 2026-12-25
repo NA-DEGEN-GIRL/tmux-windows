@@ -31,6 +31,9 @@ rendering and dynamic resize works correctly. The server survives SSH
 disconnects (via job object breakaway), so sessions started over SSH persist
 and can be reattached from the local console or a new SSH connection. A
 server started from inside a pane likewise survives that pane being killed.
+It is not a child of the client that started it, so it also survives when that
+client is ended with all its descendants, as `taskkill /T` and Git Bash's `kill`
+and `timeout` do.
 
 ## What Works On Windows
 
@@ -315,7 +318,7 @@ cross-platform differences are handled automatically:
 |------|---------|
 | `win32-platform.h` | POSIX type mappings, constants, signal stubs, struct termios/winsize, function declarations |
 | `win32-compat.c` | POSIX shims: socketpair, getpeereid, waitpid/kill glue, flock, clock_gettime, strftime, localtime_r/gmtime_r, fnmatch, tparm, mkstemp, ttyname, invalid parameter handler |
-| `win32-ipc.c` | Named pipe discovery with server identity checks, nonce and proof authentication, TCP data path, tty channel, server launch |
+| `win32-ipc.c` | Named pipe discovery with server identity checks, nonce and proof authentication, TCP data path, tty channel, server launch through a process that exits at once |
 | `win32-process.c` | Child registry (thread pool waits, job objects), `kill()`/`waitpid()`, jobs with pipes bridged to sockets |
 | `win32-spawn.c` | Command lines for cmd.exe, MSYS2/Cygwin and native programs, program lookup through `PATH`/`PATHEXT`, environment blocks, working directories, exit status mapping |
 | `win32-path.c` | File paths: what is absolute, MSYS and Cygwin drives, `~`, wildcards |
@@ -480,7 +483,7 @@ CI runs `ctest -L unit`, which selects all three.
 | `win32-ipc.sh` | `-f`/`-v` and non-ASCII arguments reaching an auto-started server, silent or bad connections, many concurrent clients, concurrent server start, piped clients and attach, dying servers, `-D` servers staying, label checks, refusing foreign pipes, Node with piped stdio, the TTY queue limit, a busy server, removing empty logs |
 | `win32-files.sh` | `load-buffer`/`save-buffer`/`show-buffer`/`source-file` with files, `-` and pipes, `source -n`, non-ASCII paths, binary output (no CR), relative, `~`, MSYS style and `\\?\` paths (also for `-f`), `/dev/null`, wildcards, `source-file -q`, configuration files and prompt history in the home directory |
 | `win32-jobs.sh` | `run-shell`, `if-shell` with cmd.exe/Git Bash/PowerShell, `#()`, `pipe-pane`, `copy-pipe`, shell and argument vector quoting, `.cmd` shims, exit status mapping, `tmux -c`, UTF-8 job output, servers started by a job |
-| `win32-process.sh` | Last output and status of exiting panes, Ctrl-C (also for a client that is waiting), environment and working directory, handle inheritance, many sequential and concurrent children, idle CPU, process tree kills, `kill-session` time, servers started from a pane |
+| `win32-process.sh` | Last output and status of exiting panes, Ctrl-C (also for a client that is waiting), environment and working directory, handle inheritance, many sequential and concurrent children, idle CPU, process tree kills, `kill-session` time, servers started from a pane, servers whose first client is killed with its descendants |
 | `win32-popup.sh` | `display-popup -E` closing, no leaked console hosts, Ctrl-C and resize in popups, a popup with a program that does not exist, pasting, `display-popup -T` and `-C`, exit statuses of popups and `split-window -W` |
 | `win32-text.sh` | strftime, regex, fnmatch, widths, copy mode search, non-ASCII `send-keys`, and through a nested client: terminal features, mouse, cursor style and colour, OSC 52, the buffer editor |
 | `win32-unicode.sh` (8 tests) | Korean option values, names, `send-keys -l` (also outside the BMP), `-e`, `-c`, a non-ANSI install directory, and (with `mt.exe`) a copy of `tmux.exe` without the UTF-8 code page |
